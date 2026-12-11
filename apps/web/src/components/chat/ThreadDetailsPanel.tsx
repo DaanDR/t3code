@@ -28,6 +28,7 @@ import {
 } from "./ThreadDetailsUsage";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
 import { ThreadDetailsTimeline } from "./ThreadDetailsTimeline";
+import { ThreadDetailsMyWork } from "./ThreadDetailsMyWork";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
 import {
@@ -240,6 +241,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 workspaceRoot={props.gitCwd}
                 onComposerFocusRequest={props.onComposerFocusRequest}
               />
+            ) : null,
+          myWork:
+            density === "full" && visible.myWork ? (
+              <ThreadDetailsMyWork threadRef={activeThreadRef} />
             ) : null,
           environment: show.environment ? (
             <BranchToolbar

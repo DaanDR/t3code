@@ -1,0 +1,730 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { resolvePromptLinkModelSelection } from "@t3tools/client-runtime/prompt-links";
+import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentId,
+  ProjectId,
+  PullRequestListEntry,
+  ScopedThreadRef,
+  ThreadId,
+} from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
+import { useGT } from "gt-react";
+import { ChevronRightIcon, PlayIcon, RefreshCwIcon, UsersIcon } from "lucide-react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+
+import { useOpenLink } from "../../browser/useOpenLink";
+import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
+import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { useOpenPrLink } from "../../lib/openPullRequestLink";
+import { cn } from "../../lib/utils";
+import { useProjects, useThreadShell } from "../../state/entities";
+import { readEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/environments";
+import { projectEnvironment } from "../../state/projects";
+import { pullRequestEnvironment } from "../../state/pullRequests";
+import { useEnvironmentQuery } from "../../state/query";
+import {
+  usePullRequestHandoffs,
+  writeHandoffToComposer,
+} from "../pullRequest/usePullRequestActions";
+import { toastManager } from "../ui/toast";
+import {
+  deriveMyWorkSections,
+  fillPrompt,
+  fixReasonText,
+  formatAge,
+  formatSprintEnd,
+  initials,
+  isNewSince,
+  isSprintStale,
+  MY_WORK_CONFIG_PATH,
+  parseMyWorkConfig,
+  parseSprintFile,
+  type MyWorkConfig,
+  type MyWorkPullRequest,
+  type MyWorkRow,
+  type SprintTicket,
+} from "./myWork.logic";
+import { useMyWorkStore, type MyWorkReviewThread } from "./myWorkStore";
+
+const WAITING_VISIBLE = 2;
+const SPRINT_REFRESH_MS = 5 * 60_000;
+
+function toMyWorkPullRequest(entry: PullRequestListEntry): MyWorkPullRequest {
+  return {
+    projectId: entry.projectId,
+    repository: entry.repository,
+    number: entry.number,
+    title: entry.title,
+    url: entry.url,
+    headBranch: entry.headBranch,
+    isDraft: entry.isDraft,
+    mergeability: entry.mergeability,
+    reviewDecision: entry.reviewDecision,
+    checksState: entry.checksState,
+    updatedAt: entry.updatedAt,
+    authorLogin: entry.author?.login ?? null,
+    authorName: entry.author?.name ?? null,
+    viewerReviewRequested: entry.viewerReviewRequested,
+  };
+}
+
+/** Hidden entirely until the local config file exists. */
+export function ThreadDetailsMyWork(props: { threadRef: ScopedThreadRef }) {
+  const environmentId = usePrimaryEnvironmentId() ?? props.threadRef.environmentId;
+  const configQuery = useEnvironmentQuery(
+    projectEnvironment.readFile({
+      environmentId,
+      input: { cwd: "/", relativePath: MY_WORK_CONFIG_PATH, allowMissing: true },
+    }),
+  );
+  const file = configQuery.data;
+  const config = file && file.exists !== false ? parseMyWorkConfig(file.contents) : null;
+  if (config === null) return null;
+  return <MyWorkCard config={config} environmentId={environmentId} threadRef={props.threadRef} />;
+}
+
+interface CardContext {
+  readonly config: MyWorkConfig;
+  readonly environmentId: EnvironmentId;
+  readonly project: EnvironmentProject | null;
+  readonly nowMs: number;
+  readonly lastLookedAt: string | null;
+  readonly threadRef: ScopedThreadRef;
+  readonly launch: (prompt: string) => Promise<{ draftId: DraftId; threadId: ThreadId } | null>;
+}
+
+function MyWorkCard(props: {
+  config: MyWorkConfig;
+  environmentId: EnvironmentId;
+  threadRef: ScopedThreadRef;
+}) {
+  const { config, environmentId } = props;
+  const gt = useGT();
+  const nowMs = Date.parse(`${useNowMinute()}:00Z`);
+  const sprintQuery = useEnvironmentQuery(
+    projectEnvironment.readFile({
+      environmentId,
+      input: { cwd: "/", relativePath: config.sprintFile, allowMissing: true },
+    }),
+  );
+  const sprintFile =
+    sprintQuery.data && sprintQuery.data.exists !== false
+      ? parseSprintFile(sprintQuery.data.contents)
+      : null;
+  const projects = useProjects();
+  const wantedRoot = normalizeProjectPathForComparison(config.workspaceRoot);
+  const project =
+    projects.find(
+      (candidate) =>
+        candidate.environmentId === environmentId &&
+        candidate.isScratch !== true &&
+        normalizeProjectPathForComparison(candidate.workspaceRoot) === wantedRoot,
+    ) ?? null;
+  const authoredQuery = useEnvironmentQuery(
+    project
+      ? pullRequestEnvironment.list({
+          environmentId,
+          input: { state: "open", involvement: "authored", projectId: project.id },
+        })
+      : null,
+  );
+  const reviewingQuery = useEnvironmentQuery(
+    project
+      ? pullRequestEnvironment.list({
+          environmentId,
+          input: { state: "open", involvement: "reviewing", projectId: project.id },
+        })
+      : null,
+  );
+  const refreshSprint = sprintQuery.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-reads the sprint file an outside job rewrites, since a file read only refreshes on mount
+  useEffect(() => {
+    const timer = window.setInterval(refreshSprint, SPRINT_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [refreshSprint]);
+
+  // The previous look decides the dots; this look is recorded once the card shows.
+  const [lastLookedAt] = useState(() => useMyWorkStore.getState().lastLookedAt);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records when the card was last seen in the persisted my-work store
+  useEffect(() => {
+    useMyWorkStore.getState().markLooked(new Date().toISOString());
+  }, []);
+
+  const handleNewThread = useNewThreadHandler();
+  const launch: CardContext["launch"] = async (prompt) => {
+    if (project === null) return null;
+    const opened = await handleNewThread(scopeProjectRef(environmentId, project.id), {
+      envMode: "worktree",
+      prompt,
+    }).catch(() => null);
+    if (opened === null) {
+      toastManager.add({ type: "error", title: gt`Could not open a thread` });
+      return null;
+    }
+    const store = useComposerDraftStore.getState();
+    const resolved = resolvePromptLinkModelSelection(
+      readEnvironmentProviders(environmentId) ?? [],
+      { provider: config.model.provider.toLowerCase(), model: config.model.model },
+    );
+    if (resolved !== null) {
+      store.setModelSelection(opened.draftId, resolved.selection, {
+        explicit: true,
+        replaceOptions: true,
+      });
+    }
+    const placed = store.getComposerDraft(opened.draftId)?.prompt === prompt;
+    toastManager.add({
+      type: placed && resolved !== null ? "success" : "warning",
+      title: placed ? gt`The prompt is in the composer` : gt`This draft already had text`,
+      description: [
+        placed
+          ? gt`Read it over, then send.`
+          : gt`Your text was kept, so the prompt was not added.`,
+        resolved === null
+          ? gt`The configured model is not set up here, so your default is used.`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    });
+    return opened;
+  };
+
+  const sections = deriveMyWorkSections({
+    config,
+    sprint: sprintFile,
+    authored: (authoredQuery.data?.entries ?? []).map(toMyWorkPullRequest),
+    reviewing: (reviewingQuery.data?.entries ?? []).map(toMyWorkPullRequest),
+  });
+  const stale = isSprintStale(sprintFile, nowMs, config.staleAfterMinutes);
+  const context: CardContext = {
+    config,
+    environmentId,
+    project,
+    nowMs,
+    lastLookedAt,
+    threadRef: props.threadRef,
+    launch,
+  };
+  const sprintEnd = formatSprintEnd(sprintFile?.sprint.endDate);
+  const refreshAll = () => {
+    sprintQuery.refresh();
+    authoredQuery.refresh();
+    reviewingQuery.refresh();
+  };
+
+  return (
+    <div data-thread-details-my-work className="flex flex-col gap-0.5 px-1 pb-1 text-xs">
+      <div className="flex items-baseline justify-between gap-2 px-1.5 pt-1">
+        <span className="text-2xs font-medium text-muted-foreground">{gt`My work`}</span>
+        <button
+          type="button"
+          onClick={refreshAll}
+          aria-label={gt`Refresh my work`}
+          className={cn(
+            "flex items-center gap-1 rounded-md px-1 text-2xs tabular-nums hover:text-foreground",
+            stale ? "text-warning-foreground" : "text-muted-foreground/70",
+          )}
+        >
+          {sprintFile
+            ? gt`sprint ${{ age: formatAge(sprintFile.generatedAt, nowMs) }} ago`
+            : gt`no sprint list`}
+          <RefreshCwIcon className="size-2.5" aria-hidden />
+        </button>
+      </div>
+      {sprintFile ? (
+        <div className="px-1.5 text-2xs text-muted-foreground/70">
+          {sprintEnd
+            ? gt`${{ sprint: sprintFile.sprint.name }} · ends ${{ end: sprintEnd }}`
+            : sprintFile.sprint.name}
+        </div>
+      ) : null}
+      {stale ? (
+        <div className="px-1.5 text-2xs text-warning-foreground">
+          {gt`The sprint sync has not run lately. Its connector may need a new sign-in.`}
+        </div>
+      ) : null}
+      {project === null ? (
+        <div className="px-1.5 text-2xs text-muted-foreground">
+          {gt`No project here matches the configured workspace, so pull requests and actions are off.`}
+        </div>
+      ) : null}
+
+      <Section title={gt`Needs you`} rows={sections.needsYou} context={context} />
+      <Section title={gt`To review`} rows={sections.toReview} context={context} />
+      <Section
+        title={gt`To pick up`}
+        rows={sections.toPickUp}
+        context={context}
+        fold={
+          sections.assignedToOthers.length > 0
+            ? {
+                label: gt`Assigned to others (${{ count: sections.assignedToOthers.length }})`,
+                rows: sections.assignedToOthers,
+              }
+            : null
+        }
+      />
+      <Section
+        title={gt`Waiting`}
+        rows={sections.waiting.slice(0, WAITING_VISIBLE)}
+        count={sections.waiting.length}
+        context={context}
+        fold={
+          sections.waiting.length > WAITING_VISIBLE
+            ? {
+                label: gt`${{ count: sections.waiting.length - WAITING_VISIBLE }} more`,
+                rows: sections.waiting.slice(WAITING_VISIBLE),
+              }
+            : null
+        }
+      />
+      {sprintFile ? (
+        <div className="mx-1.5 mt-1 border-t border-dashed border-border pt-1.5 text-2xs text-muted-foreground/70">
+          {gt`Hidden: ${{ hidden: sections.hiddenCount }} of ${{ total: sections.sprintTicketCount }} sprint tickets (teammates' work, done, sub-tasks).`}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function Section(props: {
+  title: string;
+  rows: ReadonlyArray<MyWorkRow>;
+  count?: number;
+  context: CardContext;
+  fold?: { label: string; rows: ReadonlyArray<MyWorkRow> } | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const count = props.count ?? props.rows.length + (props.fold?.rows.length ?? 0);
+  if (count === 0) return null;
+  return (
+    <section className="flex flex-col">
+      <div className="flex items-center gap-1.5 px-1.5 pt-2 pb-1 text-2xs text-muted-foreground">
+        {props.title}
+        <span className="rounded-full bg-muted px-1.5 tabular-nums">{count}</span>
+      </div>
+      <ul className="flex flex-col gap-0.5">
+        {props.rows.map((row) => (
+          <Row key={rowKey(row)} row={row} context={props.context} />
+        ))}
+        {props.fold && open
+          ? props.fold.rows.map((row) => (
+              <Row key={rowKey(row)} row={row} context={props.context} />
+            ))
+          : null}
+      </ul>
+      {props.fold && !open ? (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="flex items-center gap-1 self-start rounded-md px-2.5 py-1 text-2xs text-muted-foreground hover:text-foreground"
+        >
+          <ChevronRightIcon className="size-3" aria-hidden />
+          {props.fold.label}
+        </button>
+      ) : null}
+    </section>
+  );
+}
+
+function rowKey(row: MyWorkRow): string {
+  return row.kind === "ticket" ? `ticket:${row.ticket.key}` : `${row.kind}:${row.pr.url}`;
+}
+
+function Row(props: { row: MyWorkRow; context: CardContext }) {
+  const { row } = props;
+  if (row.kind === "ticket") return <TicketRow row={row} context={props.context} />;
+  if (row.kind === "review") return <ReviewRow pr={row.pr} context={props.context} />;
+  return <PullRequestRow row={row} context={props.context} />;
+}
+
+const RAIL_TONE = {
+  destructive: "before:bg-destructive",
+  warning: "before:bg-warning",
+  info: "before:bg-info",
+  muted: "before:bg-border",
+} as const;
+
+function RowFrame(props: {
+  tone: keyof typeof RAIL_TONE;
+  isNew: boolean;
+  onOpen: (event: MouseEvent<HTMLElement>) => void;
+  title: string;
+  meta: ReactNode;
+  extra?: ReactNode;
+  actions?: ReactNode;
+  pinActions?: boolean;
+}) {
+  return (
+    <li
+      className={cn(
+        "group/my-work-row relative rounded-lg py-1.5 ps-3 pe-2 before:absolute before:start-0.5 before:top-2 before:bottom-2 before:w-0.5 before:rounded-full hover:bg-black/[0.035] dark:hover:bg-white/[0.06]",
+        RAIL_TONE[props.tone],
+      )}
+    >
+      {props.isNew ? (
+        <span aria-hidden className="absolute end-2 top-2.5 size-1.5 rounded-full bg-info" />
+      ) : null}
+      <button type="button" onClick={props.onOpen} className="block w-full pe-3 text-start">
+        <span className="line-clamp-2 leading-snug text-foreground">{props.title}</span>
+        <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
+          {props.meta}
+        </span>
+      </button>
+      {props.extra}
+      {props.actions ? (
+        <div
+          className={cn(
+            "mt-1.5 gap-1.5",
+            props.pinActions
+              ? "flex"
+              : "hidden group-focus-within/my-work-row:flex group-hover/my-work-row:flex",
+          )}
+        >
+          {props.actions}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+function ActionButton(props: {
+  primary?: boolean;
+  onClick: () => void;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={props.disabled}
+      onClick={props.onClick}
+      className={cn(
+        "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-2xs disabled:opacity-50",
+        props.primary
+          ? "border-transparent bg-primary text-primary-foreground"
+          : "border-border bg-background text-foreground hover:bg-muted",
+      )}
+    >
+      {props.children}
+    </button>
+  );
+}
+
+const Dot = () => <span className="opacity-50">·</span>;
+
+function TicketRow(props: { row: Extract<MyWorkRow, { kind: "ticket" }>; context: CardContext }) {
+  const { ticket } = props.row;
+  const { context } = props;
+  const gt = useGT();
+  const openLink = useOpenLink(context.threadRef);
+  const [confirming, setConfirming] = useState(false);
+  const pickable = ticket.statusCategory === "new";
+  const takenBy = ticket.assignee !== null && !props.row.mine ? ticket.assignee.name : null;
+  const pickUp = () => {
+    void context.launch(fillPrompt(context.config.prompts.pickUp, { key: ticket.key }));
+    setConfirming(false);
+  };
+  const tone = props.row.mine ? (props.row.reason ? "destructive" : "muted") : "warning";
+  return (
+    <RowFrame
+      tone={tone}
+      isNew={isNewSince(ticket.updated, context.lastLookedAt)}
+      onOpen={(event) => void openLink(ticket.url, { event })}
+      title={ticket.title}
+      meta={<TicketMeta ticket={ticket} mine={props.row.mine} nowMs={context.nowMs} />}
+      pinActions={confirming}
+      extra={
+        confirming && takenBy ? (
+          <div className="mt-1.5 rounded-md bg-warning/10 p-2 text-2xs">
+            {gt`${{ name: takenBy }} has this ticket. Pick it up anyway?`}
+          </div>
+        ) : null
+      }
+      actions={
+        pickable && context.project !== null ? (
+          confirming ? (
+            <>
+              <ActionButton primary onClick={pickUp}>
+                {gt`Pick up`}
+              </ActionButton>
+              <ActionButton onClick={() => setConfirming(false)}>{gt`Cancel`}</ActionButton>
+            </>
+          ) : (
+            <>
+              <ActionButton primary onClick={() => (takenBy ? setConfirming(true) : pickUp())}>
+                <PlayIcon className="size-2.5" aria-hidden />
+                {gt`Pick up`}
+              </ActionButton>
+              <ActionButton
+                onClick={() => void openLink(ticket.url)}
+              >{gt`Open ticket`}</ActionButton>
+            </>
+          )
+        ) : null
+      }
+    />
+  );
+}
+
+function TicketMeta(props: { ticket: SprintTicket; mine: boolean; nowMs: number }) {
+  const gt = useGT();
+  const { ticket } = props;
+  return (
+    <>
+      <span>{ticket.key}</span>
+      <Dot />
+      {ticket.assignee === null ? (
+        <span className="text-success-foreground">{gt`Free`}</span>
+      ) : props.mine ? (
+        <span>{ticket.status}</span>
+      ) : (
+        <span
+          aria-label={ticket.assignee.name}
+          className="inline-flex size-4 items-center justify-center rounded-full bg-muted text-foreground/80"
+        >
+          {initials(ticket.assignee.name)}
+        </span>
+      )}
+      <Dot />
+      <span>{formatAge(ticket.updated, props.nowMs)}</span>
+    </>
+  );
+}
+
+function usePullRequestThreads(context: CardContext, pr: MyWorkPullRequest) {
+  const linked = useEnvironmentQuery(
+    pullRequestEnvironment.linkedThreads({
+      environmentId: context.environmentId,
+      input: { projectId: pr.projectId as ProjectId, repository: pr.repository, number: pr.number },
+    }),
+  );
+  return (linked.data?.threads ?? []).filter((thread) => thread.archivedAt === null);
+}
+
+function PullRequestRow(props: {
+  row: Extract<MyWorkRow, { kind: "pull-request" }>;
+  context: CardContext;
+}) {
+  const { row, context } = props;
+  const { pr } = row;
+  const gt = useGT();
+  const navigate = useNavigate();
+  const openPrLink = useOpenPrLink(context.threadRef);
+  const threads = usePullRequestThreads(context, pr);
+  const thread = threads[0] ?? null;
+  const handoffs = usePullRequestHandoffs({
+    environmentId: context.environmentId,
+    detail: context.project
+      ? {
+          projectId: pr.projectId as ProjectId,
+          workspaceRoot: context.project.workspaceRoot,
+          url: pr.url,
+        }
+      : null,
+  });
+  const openThread = () =>
+    thread
+      ? navigate({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: context.environmentId, threadId: thread.id },
+        })
+      : undefined;
+  const fix = async () => {
+    const prompt = fillPrompt(context.config.prompts.fix, {
+      number: pr.number,
+      reason: fixReasonText(row.reason),
+    });
+    if (thread) {
+      await openThread();
+      writeHandoffToComposer(
+        { environmentId: context.environmentId, threadId: thread.id },
+        { prompt },
+      );
+      toastManager.add({
+        type: "success",
+        title: gt`The fix is in the thread's composer`,
+        description: gt`Read it over, then send.`,
+      });
+      return;
+    }
+    await handoffs.startHandoff("my-work-fix", { prompt }, "worktree");
+  };
+  const reasonLabel =
+    row.reason === "conflicting"
+      ? gt`Conflicts with its base`
+      : row.reason === "checks-failing"
+        ? gt`Checks failing`
+        : row.reason === "changes-requested"
+          ? gt`Changes requested`
+          : null;
+  const stateLabel =
+    row.state === "draft" ? gt`draft` : row.state === "approved" ? gt`approved` : gt`in review`;
+  const ticket = row.tickets[0];
+  return (
+    <RowFrame
+      tone={row.reason ? "destructive" : "muted"}
+      isNew={isNewSince(pr.updatedAt, context.lastLookedAt)}
+      onOpen={(event) => {
+        if (thread) void openThread();
+        else openPrLink(event, pr.url);
+      }}
+      title={ticket?.title ?? pr.title}
+      meta={
+        <>
+          {ticket ? (
+            <>
+              <span>{ticket.key}</span>
+              <ChainLink />
+            </>
+          ) : null}
+          <span className="rounded bg-muted px-1">
+            #{pr.number} {stateLabel}
+          </span>
+          {thread ? (
+            <>
+              <ChainLink />
+              <span className="rounded bg-muted px-1">{gt`thread`}</span>
+            </>
+          ) : null}
+          {reasonLabel ? (
+            <>
+              <Dot />
+              <span className="text-destructive-foreground">{reasonLabel}</span>
+            </>
+          ) : null}
+          <Dot />
+          <span>{formatAge(pr.updatedAt, context.nowMs)}</span>
+        </>
+      }
+      actions={
+        <>
+          {row.reason && context.project !== null ? (
+            <ActionButton primary disabled={handoffs.handoff !== null} onClick={() => void fix()}>
+              <PlayIcon className="size-2.5" aria-hidden />
+              {gt`Fix with agent`}
+            </ActionButton>
+          ) : null}
+          {thread ? (
+            <ActionButton onClick={() => void openThread()}>{gt`Open thread`}</ActionButton>
+          ) : null}
+        </>
+      }
+    />
+  );
+}
+
+const ChainLink = () => <span className="opacity-50">→</span>;
+
+function ReviewRow(props: { pr: MyWorkPullRequest; context: CardContext }) {
+  const { pr, context } = props;
+  const gt = useGT();
+  const navigate = useNavigate();
+  const openPrLink = useOpenPrLink(context.threadRef);
+  const remembered = useMyWorkStore((state) => state.reviewThreadsByUrl[pr.url] ?? null);
+  const status = useReviewStatus(remembered);
+  const start = async (kind: MyWorkReviewThread["kind"]) => {
+    const template =
+      kind === "review" ? context.config.prompts.review : context.config.prompts.swarm;
+    const opened = await context.launch(fillPrompt(template, { number: pr.number }));
+    if (opened === null) return;
+    useMyWorkStore.getState().rememberReviewThread(pr.url, {
+      environmentId: context.environmentId,
+      threadId: opened.threadId,
+      draftId: opened.draftId,
+      kind,
+      startedAt: new Date().toISOString(),
+    });
+  };
+  const openReview = () => {
+    if (remembered === null) return;
+    if (status === "drafted") {
+      void navigate({ to: "/draft/$draftId", params: { draftId: remembered.draftId } });
+      return;
+    }
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: remembered.environmentId, threadId: remembered.threadId },
+    });
+  };
+  const statusLabel =
+    status === "running"
+      ? gt`review running`
+      : status === "done"
+        ? gt`review done`
+        : status === "drafted"
+          ? gt`review drafted`
+          : null;
+  const author = pr.authorName ?? pr.authorLogin;
+  return (
+    <RowFrame
+      tone="info"
+      isNew={isNewSince(pr.updatedAt, context.lastLookedAt)}
+      onOpen={(event) => (remembered ? openReview() : openPrLink(event, pr.url))}
+      title={pr.title}
+      meta={
+        <>
+          <span>#{pr.number}</span>
+          {author ? (
+            <>
+              <Dot />
+              <span
+                aria-label={author}
+                className="inline-flex size-4 items-center justify-center rounded-full bg-muted text-foreground/80"
+              >
+                {initials(author)}
+              </span>
+            </>
+          ) : null}
+          <Dot />
+          <span>{formatAge(pr.updatedAt, context.nowMs)}</span>
+          {statusLabel ? (
+            <>
+              <Dot />
+              <span className="rounded bg-muted px-1">{statusLabel}</span>
+            </>
+          ) : null}
+        </>
+      }
+      actions={
+        context.project !== null ? (
+          <>
+            {remembered ? (
+              <ActionButton primary onClick={openReview}>
+                {gt`Open review`}
+              </ActionButton>
+            ) : null}
+            <ActionButton primary={remembered === null} onClick={() => void start("review")}>
+              <PlayIcon className="size-2.5" aria-hidden />
+              {gt`Review`}
+            </ActionButton>
+            <ActionButton onClick={() => void start("swarm")}>
+              <UsersIcon className="size-2.5" aria-hidden />
+              {gt`Gemini swarm`}
+            </ActionButton>
+          </>
+        ) : null
+      }
+    />
+  );
+}
+
+function useReviewStatus(
+  remembered: MyWorkReviewThread | null,
+): "drafted" | "running" | "done" | null {
+  const shell = useThreadShell(
+    remembered
+      ? {
+          environmentId: remembered.environmentId as EnvironmentId,
+          threadId: remembered.threadId as ThreadId,
+        }
+      : null,
+  );
+  if (remembered === null) return null;
+  if (shell === null || shell.latestRun === null) return "drafted";
+  return shell.latestRun.completedAt === null ? "running" : "done";
+}

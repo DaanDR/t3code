@@ -1,0 +1,289 @@
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+// Everything specific to one person's tracker and repository comes from this local file.
+export const MY_WORK_CONFIG_PATH = "~/.t3-frontend/my-work.json";
+
+const MyWorkConfigSchema = Schema.Struct({
+  sprintFile: Schema.NonEmptyString,
+  staleAfterMinutes: Schema.Number,
+  jiraAccountId: Schema.NonEmptyString,
+  ticketPattern: Schema.NonEmptyString,
+  workspaceRoot: Schema.NonEmptyString,
+  model: Schema.Struct({ provider: Schema.NonEmptyString, model: Schema.NonEmptyString }),
+  prompts: Schema.Struct({
+    pickUp: Schema.NonEmptyString,
+    review: Schema.NonEmptyString,
+    swarm: Schema.NonEmptyString,
+    fix: Schema.NonEmptyString,
+  }),
+});
+export type MyWorkConfig = typeof MyWorkConfigSchema.Type;
+
+const SprintTicketSchema = Schema.Struct({
+  key: Schema.NonEmptyString,
+  title: Schema.String,
+  type: Schema.String,
+  rank: Schema.Number,
+  status: Schema.String,
+  statusCategory: Schema.String,
+  assignee: Schema.NullOr(Schema.Struct({ accountId: Schema.String, name: Schema.String })),
+  updated: Schema.String,
+  url: Schema.String,
+});
+export type SprintTicket = typeof SprintTicketSchema.Type;
+
+const SprintFileSchema = Schema.Struct({
+  generatedAt: Schema.String,
+  sprint: Schema.Struct({
+    name: Schema.String,
+    startDate: Schema.NullishOr(Schema.String),
+    endDate: Schema.NullishOr(Schema.String),
+  }),
+  tickets: Schema.Array(SprintTicketSchema),
+});
+export type SprintFile = typeof SprintFileSchema.Type;
+
+function parseJson<A>(schema: Schema.Codec<A, unknown>, text: string): A | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return Option.getOrNull(Schema.decodeUnknownOption(schema)(value));
+}
+
+export function parseMyWorkConfig(text: string): MyWorkConfig | null {
+  return parseJson(MyWorkConfigSchema as Schema.Codec<MyWorkConfig, unknown>, text);
+}
+
+export function parseSprintFile(text: string): SprintFile | null {
+  return parseJson(SprintFileSchema as Schema.Codec<SprintFile, unknown>, text);
+}
+
+export interface MyWorkPullRequest {
+  readonly projectId: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly title: string;
+  readonly url: string;
+  readonly headBranch: string;
+  readonly isDraft: boolean;
+  readonly mergeability: "mergeable" | "conflicting" | "unknown";
+  readonly reviewDecision?: "approved" | "changes-requested" | "review-required" | undefined;
+  readonly checksState?: "passing" | "failing" | "pending" | undefined;
+  readonly updatedAt: string;
+  readonly authorLogin: string | null;
+  readonly authorName: string | null;
+  readonly viewerReviewRequested: boolean;
+}
+
+export type NeedsYouReason = "conflicting" | "checks-failing" | "changes-requested";
+export type WaitingState = "draft" | "approved" | "in-review";
+
+export type MyWorkRow =
+  | {
+      readonly kind: "pull-request";
+      readonly pr: MyWorkPullRequest;
+      readonly tickets: ReadonlyArray<SprintTicket>;
+      readonly reason: NeedsYouReason | null;
+      readonly state: WaitingState;
+    }
+  | { readonly kind: "review"; readonly pr: MyWorkPullRequest }
+  | {
+      readonly kind: "ticket";
+      readonly ticket: SprintTicket;
+      readonly mine: boolean;
+      readonly reason: "to-do" | "in-progress" | null;
+    };
+
+export interface MyWorkSections {
+  readonly needsYou: ReadonlyArray<MyWorkRow>;
+  readonly toReview: ReadonlyArray<MyWorkRow>;
+  readonly toPickUp: ReadonlyArray<MyWorkRow>;
+  readonly assignedToOthers: ReadonlyArray<MyWorkRow>;
+  readonly waiting: ReadonlyArray<MyWorkRow>;
+  readonly hiddenCount: number;
+  readonly sprintTicketCount: number;
+}
+
+export function ticketKeysIn(text: string, pattern: string): ReadonlyArray<string> {
+  let regex: RegExp;
+  try {
+    regex = new RegExp(pattern, "gi");
+  } catch {
+    return [];
+  }
+  return [...new Set(Array.from(text.matchAll(regex), (match) => match[0].toUpperCase()))];
+}
+
+export function needsYouReason(pr: MyWorkPullRequest): NeedsYouReason | null {
+  if (pr.mergeability === "conflicting") return "conflicting";
+  if (pr.checksState === "failing") return "checks-failing";
+  if (pr.reviewDecision === "changes-requested") return "changes-requested";
+  return null;
+}
+
+export function waitingState(pr: MyWorkPullRequest): WaitingState {
+  if (pr.isDraft) return "draft";
+  if (pr.reviewDecision === "approved") return "approved";
+  return "in-review";
+}
+
+const isSubtask = (ticket: SprintTicket) => /sub-?task/i.test(ticket.type);
+const isInProgressName = (ticket: SprintTicket) =>
+  ticket.status.trim().toLowerCase() === "in progress";
+const byRank = (a: SprintTicket, b: SprintTicket) => a.rank - b.rank;
+const newestFirst = (a: MyWorkPullRequest, b: MyWorkPullRequest) =>
+  Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+
+export function deriveMyWorkSections(input: {
+  readonly config: Pick<MyWorkConfig, "jiraAccountId" | "ticketPattern">;
+  readonly sprint: SprintFile | null;
+  readonly authored: ReadonlyArray<MyWorkPullRequest>;
+  readonly reviewing: ReadonlyArray<MyWorkPullRequest>;
+}): MyWorkSections {
+  const tickets = input.sprint?.tickets ?? [];
+  const ticketByKey = new Map(tickets.map((ticket) => [ticket.key.toUpperCase(), ticket]));
+  const attached = new Set<string>();
+  const isMine = (ticket: SprintTicket) =>
+    ticket.assignee?.accountId === input.config.jiraAccountId;
+
+  const prRows = [...input.authored].sort(newestFirst).map((pr) => {
+    const chain = ticketKeysIn(`${pr.title} ${pr.headBranch}`, input.config.ticketPattern)
+      .map((key) => ticketByKey.get(key))
+      .filter((ticket): ticket is SprintTicket => ticket !== undefined);
+    for (const ticket of chain) attached.add(ticket.key.toUpperCase());
+    return {
+      kind: "pull-request" as const,
+      pr,
+      tickets: chain,
+      reason: needsYouReason(pr),
+      state: waitingState(pr),
+    };
+  });
+
+  const authoredUrls = new Set(input.authored.map((pr) => pr.url));
+  const toReview: MyWorkRow[] = [...input.reviewing]
+    .filter((pr) => pr.viewerReviewRequested && !pr.isDraft && !authoredUrls.has(pr.url))
+    .sort(newestFirst)
+    .map((pr) => ({ kind: "review", pr }));
+
+  const needsYouTickets: SprintTicket[] = [];
+  const free: SprintTicket[] = [];
+  const others: SprintTicket[] = [];
+  const waitingTickets: SprintTicket[] = [];
+  let hiddenCount = 0;
+  for (const ticket of tickets) {
+    if (attached.has(ticket.key.toUpperCase())) continue;
+    if (isSubtask(ticket) || ticket.statusCategory === "done") {
+      hiddenCount += 1;
+    } else if (ticket.statusCategory === "new") {
+      if (isMine(ticket)) needsYouTickets.push(ticket);
+      else if (ticket.assignee === null) free.push(ticket);
+      else others.push(ticket);
+    } else if (isMine(ticket)) {
+      if (isInProgressName(ticket)) needsYouTickets.push(ticket);
+      else waitingTickets.push(ticket);
+    } else {
+      hiddenCount += 1;
+    }
+  }
+
+  const ticketRow = (ticket: SprintTicket): MyWorkRow => ({
+    kind: "ticket",
+    ticket,
+    mine: isMine(ticket),
+    reason: !isMine(ticket)
+      ? null
+      : ticket.statusCategory === "new"
+        ? "to-do"
+        : isInProgressName(ticket)
+          ? "in-progress"
+          : null,
+  });
+
+  return {
+    needsYou: [
+      ...prRows.filter((row) => row.reason !== null),
+      ...needsYouTickets.sort(byRank).map(ticketRow),
+    ],
+    toReview,
+    toPickUp: free.sort(byRank).map(ticketRow),
+    assignedToOthers: others.sort(byRank).map(ticketRow),
+    waiting: [
+      ...prRows.filter((row) => row.reason === null),
+      ...waitingTickets.sort(byRank).map(ticketRow),
+    ],
+    hiddenCount,
+    sprintTicketCount: tickets.length,
+  };
+}
+
+export function formatAge(iso: string, nowMs: number): string {
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then)) return "";
+  const minutes = Math.max(0, Math.floor((nowMs - then) / 60_000));
+  if (minutes < 60) return `${Math.max(1, minutes)}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+export function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  const first = parts[0]!.charAt(0);
+  const last = parts.length > 1 ? parts[parts.length - 1]!.charAt(0) : "";
+  return `${first}${last}`.toUpperCase();
+}
+
+export function isSprintStale(
+  sprint: Pick<SprintFile, "generatedAt"> | null,
+  nowMs: number,
+  staleAfterMinutes: number,
+): boolean {
+  if (sprint === null) return true;
+  const generated = Date.parse(sprint.generatedAt);
+  return !Number.isFinite(generated) || nowMs - generated > staleAfterMinutes * 60_000;
+}
+
+export function isNewSince(updated: string, lastLookedAt: string | null): boolean {
+  if (lastLookedAt === null) return false;
+  const changed = Date.parse(updated);
+  const looked = Date.parse(lastLookedAt);
+  return Number.isFinite(changed) && Number.isFinite(looked) && changed > looked;
+}
+
+export function fillPrompt(
+  template: string,
+  values: Readonly<Record<string, string | number>>,
+): string {
+  return template.replace(/\{(\w+)\}/g, (whole, name: string) =>
+    Object.hasOwn(values, name) ? String(values[name]) : whole,
+  );
+}
+
+export function fixReasonText(reason: NeedsYouReason | null): string {
+  switch (reason) {
+    case "conflicting":
+      return "has a conflict with its base branch";
+    case "checks-failing":
+      return "has failing checks";
+    case "changes-requested":
+      return "has changes requested";
+    default:
+      return "needs attention";
+  }
+}
+
+export function formatSprintEnd(
+  endDate: string | null | undefined,
+  locale?: string,
+): string | null {
+  if (!endDate) return null;
+  const end = Date.parse(endDate);
+  if (!Number.isFinite(end)) return null;
+  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }).format(end);
+}
