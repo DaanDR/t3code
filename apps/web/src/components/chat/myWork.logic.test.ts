@@ -1,0 +1,275 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  deriveMyWorkSections,
+  fillPrompt,
+  formatAge,
+  initials,
+  isNewSince,
+  isSprintStale,
+  parseMyWorkConfig,
+  parseSprintFile,
+  ticketKeysIn,
+  type MyWorkPullRequest,
+  type SprintFile,
+  type SprintTicket,
+} from "./myWork.logic";
+
+const ME = "acct-me";
+const config = { jiraAccountId: ME, ticketPattern: "ABC-\\d+" };
+
+function ticket(overrides: Partial<SprintTicket> & Pick<SprintTicket, "key">): SprintTicket {
+  return {
+    title: `Ticket ${overrides.key}`,
+    type: "Story",
+    rank: 0,
+    status: "To Do",
+    statusCategory: "new",
+    assignee: null,
+    updated: "2026-01-10T10:00:00.000Z",
+    url: `https://tracker.example/browse/${overrides.key}`,
+    ...overrides,
+  };
+}
+
+function pr(
+  overrides: Partial<MyWorkPullRequest> & Pick<MyWorkPullRequest, "number">,
+): MyWorkPullRequest {
+  return {
+    projectId: "project-1",
+    repository: "example/repo",
+    title: `change ${overrides.number}`,
+    url: `https://git.example/example/repo/pull/${overrides.number}`,
+    headBranch: `feature/${overrides.number}`,
+    isDraft: false,
+    mergeability: "mergeable",
+    reviewDecision: "review-required",
+    checksState: "passing",
+    updatedAt: "2026-01-10T10:00:00.000Z",
+    authorLogin: "me",
+    authorName: "Me",
+    viewerReviewRequested: false,
+    ...overrides,
+  };
+}
+
+const sprint = (tickets: ReadonlyArray<SprintTicket>): SprintFile => ({
+  generatedAt: "2026-01-10T12:00:00.000Z",
+  sprint: { name: "Team | Sprint 1", startDate: null, endDate: "2026-01-20T23:00:00.000Z" },
+  tickets,
+});
+
+const alice = { accountId: "acct-alice", name: "Alice Example" };
+const mine = { accountId: ME, name: "Me Myself" };
+
+describe("deriveMyWorkSections", () => {
+  it("puts own pull requests that need action under needs you, the rest under waiting", () => {
+    const sections = deriveMyWorkSections({
+      config,
+      sprint: null,
+      authored: [
+        pr({ number: 1, mergeability: "conflicting" }),
+        pr({ number: 2, checksState: "failing" }),
+        pr({ number: 3, reviewDecision: "changes-requested" }),
+        pr({ number: 4, isDraft: true }),
+        pr({ number: 5, reviewDecision: "approved" }),
+        pr({ number: 6 }),
+      ],
+      reviewing: [],
+    });
+    expect(
+      sections.needsYou.map((row) =>
+        row.kind === "pull-request" ? [row.pr.number, row.reason] : null,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        [1, "conflicting"],
+        [2, "checks-failing"],
+        [3, "changes-requested"],
+      ]),
+    );
+    expect(
+      sections.waiting.map((row) =>
+        row.kind === "pull-request" ? [row.pr.number, row.state] : null,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        [4, "draft"],
+        [5, "approved"],
+        [6, "in-review"],
+      ]),
+    );
+  });
+
+  it("chains a sprint ticket to the pull request that names it, instead of listing it twice", () => {
+    const sections = deriveMyWorkSections({
+      config,
+      sprint: sprint([
+        ticket({
+          key: "ABC-12",
+          status: "In Progress",
+          statusCategory: "indeterminate",
+          assignee: mine,
+        }),
+      ]),
+      authored: [
+        pr({ number: 7, headBranch: "feature/abc-12-thing", mergeability: "conflicting" }),
+      ],
+      reviewing: [],
+    });
+    expect(sections.needsYou).toHaveLength(1);
+    const row = sections.needsYou[0];
+    expect(row?.kind === "pull-request" && row.tickets.map((t) => t.key)).toEqual(["ABC-12"]);
+  });
+
+  it("lists sprint to-do tickets to pick up, free ones in rank order, others folded", () => {
+    const sections = deriveMyWorkSections({
+      config,
+      sprint: sprint([
+        ticket({ key: "ABC-3", rank: 3 }),
+        ticket({ key: "ABC-1", rank: 1 }),
+        ticket({ key: "ABC-2", rank: 2, assignee: alice }),
+      ]),
+      authored: [],
+      reviewing: [],
+    });
+    expect(sections.toPickUp.map((row) => row.kind === "ticket" && row.ticket.key)).toEqual([
+      "ABC-1",
+      "ABC-3",
+    ]);
+    expect(sections.assignedToOthers.map((row) => row.kind === "ticket" && row.ticket.key)).toEqual(
+      ["ABC-2"],
+    );
+  });
+
+  it("routes own tickets by status and hides teammates' work, done tickets and sub-tasks", () => {
+    const sections = deriveMyWorkSections({
+      config,
+      sprint: sprint([
+        ticket({ key: "ABC-1", assignee: mine }),
+        ticket({
+          key: "ABC-2",
+          status: "In Progress",
+          statusCategory: "indeterminate",
+          assignee: mine,
+        }),
+        ticket({
+          key: "ABC-3",
+          status: "In Review",
+          statusCategory: "indeterminate",
+          assignee: mine,
+        }),
+        ticket({
+          key: "ABC-4",
+          status: "In Progress",
+          statusCategory: "indeterminate",
+          assignee: alice,
+        }),
+        ticket({ key: "ABC-5", status: "Done", statusCategory: "done", assignee: mine }),
+        ticket({ key: "ABC-6", type: "Sub-task" }),
+      ]),
+      authored: [],
+      reviewing: [],
+    });
+    expect(
+      sections.needsYou.map((row) => row.kind === "ticket" && [row.ticket.key, row.reason]),
+    ).toEqual([
+      ["ABC-1", "to-do"],
+      ["ABC-2", "in-progress"],
+    ]);
+    expect(sections.waiting.map((row) => row.kind === "ticket" && row.ticket.key)).toEqual([
+      "ABC-3",
+    ]);
+    expect(sections.toPickUp).toEqual([]);
+    expect(sections.hiddenCount).toBe(3);
+    expect(sections.sprintTicketCount).toBe(6);
+  });
+
+  it("lists pull requests that request my review, never drafts or my own", () => {
+    const sections = deriveMyWorkSections({
+      config,
+      sprint: null,
+      authored: [pr({ number: 9, viewerReviewRequested: true })],
+      reviewing: [
+        pr({ number: 9, viewerReviewRequested: true }),
+        pr({ number: 10, viewerReviewRequested: true, updatedAt: "2026-01-09T10:00:00.000Z" }),
+        pr({ number: 11, viewerReviewRequested: true, updatedAt: "2026-01-10T11:00:00.000Z" }),
+        pr({ number: 12, viewerReviewRequested: true, isDraft: true }),
+        pr({ number: 13, viewerReviewRequested: false }),
+      ],
+    });
+    expect(sections.toReview.map((row) => row.kind === "review" && row.pr.number)).toEqual([
+      11, 10,
+    ]);
+  });
+});
+
+describe("parsing", () => {
+  it("reads a complete config and rejects a broken one", () => {
+    const valid = {
+      sprintFile: "~/sprint.json",
+      staleAfterMinutes: 120,
+      jiraAccountId: ME,
+      ticketPattern: "ABC-\\d+",
+      workspaceRoot: "/work/repo",
+      model: { provider: "claudeAgent", model: "some-model" },
+      prompts: {
+        pickUp: "start {key}",
+        review: "review {number}",
+        swarm: "swarm {number}",
+        fix: "fix {number}",
+      },
+    };
+    expect(parseMyWorkConfig(JSON.stringify(valid))?.workspaceRoot).toBe("/work/repo");
+    expect(parseMyWorkConfig(JSON.stringify({ ...valid, prompts: {} }))).toBeNull();
+    expect(parseMyWorkConfig("not json")).toBeNull();
+  });
+
+  it("reads a sprint file", () => {
+    const file = sprint([ticket({ key: "ABC-1" })]);
+    expect(parseSprintFile(JSON.stringify(file))?.tickets.map((t) => t.key)).toEqual(["ABC-1"]);
+    expect(parseSprintFile(JSON.stringify({ tickets: [] }))).toBeNull();
+  });
+});
+
+describe("helpers", () => {
+  it("finds ticket keys in a title or branch, case-insensitively and once", () => {
+    expect(ticketKeysIn("fix: [ABC-12] thing feature/abc-12-x ABC-3", "ABC-\\d+")).toEqual([
+      "ABC-12",
+      "ABC-3",
+    ]);
+    expect(ticketKeysIn("anything", "(")).toEqual([]);
+  });
+
+  it("formats ages", () => {
+    const now = Date.parse("2026-01-10T12:00:00.000Z");
+    expect(formatAge("2026-01-10T11:59:50.000Z", now)).toBe("1m");
+    expect(formatAge("2026-01-10T09:00:00.000Z", now)).toBe("3h");
+    expect(formatAge("2025-12-27T12:00:00.000Z", now)).toBe("14d");
+  });
+
+  it("makes initials", () => {
+    expect(initials("Alice Example")).toBe("AE");
+    expect(initials("alice")).toBe("A");
+    expect(initials("Anne van der Berg")).toBe("AB");
+  });
+
+  it("calls a sprint file stale past the configured age or when it is missing", () => {
+    const now = Date.parse("2026-01-10T15:00:00.000Z");
+    expect(isSprintStale({ generatedAt: "2026-01-10T14:00:00.000Z" }, now, 150)).toBe(false);
+    expect(isSprintStale({ generatedAt: "2026-01-10T12:00:00.000Z" }, now, 150)).toBe(true);
+    expect(isSprintStale(null, now, 150)).toBe(true);
+  });
+
+  it("marks what changed since the last look", () => {
+    expect(isNewSince("2026-01-10T12:00:00Z", "2026-01-10T11:00:00Z")).toBe(true);
+    expect(isNewSince("2026-01-10T10:00:00Z", "2026-01-10T11:00:00Z")).toBe(false);
+    expect(isNewSince("2026-01-10T12:00:00Z", null)).toBe(false);
+  });
+
+  it("fills prompt placeholders and keeps unknown ones", () => {
+    expect(fillPrompt("start {key}, PR {number} {other}", { key: "ABC-1", number: 4 })).toBe(
+      "start ABC-1, PR 4 {other}",
+    );
+  });
+});
