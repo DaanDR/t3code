@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   deriveMyWorkSections,
+  resolveReviewRunStatus,
+  REVIEW_THREAD_GRACE_MS,
   sprintSyncLanded,
   fillPrompt,
   formatAge,
@@ -468,5 +470,48 @@ describe("sprintSyncLanded", () => {
 
   it("keeps waiting while there is no file at all", () => {
     expect(sprintSyncLanded(null, null)).toBe(false);
+  });
+});
+
+describe("resolveReviewRunStatus", () => {
+  const startedAtMs = Date.parse("2026-01-01T10:00:00Z");
+  const base = {
+    thread: null,
+    startedDirectly: true,
+    draftExists: false,
+    shellsBootstrapped: true,
+    startedAtMs,
+    nowMs: startedAtMs + REVIEW_THREAD_GRACE_MS + 1,
+  };
+
+  it("follows the run of a thread that exists", () => {
+    expect(resolveReviewRunStatus({ ...base, thread: { hasRun: true, runCompleted: false } })).toBe(
+      "running",
+    );
+    expect(resolveReviewRunStatus({ ...base, thread: { hasRun: true, runCompleted: true } })).toBe(
+      "done",
+    );
+  });
+
+  it("calls a directly started thread that no longer exists gone instead of running", () => {
+    expect(resolveReviewRunStatus(base)).toBe("gone");
+  });
+
+  it("keeps a just started thread running while it may still be appearing", () => {
+    expect(resolveReviewRunStatus({ ...base, nowMs: startedAtMs + 30_000 })).toBe("running");
+  });
+
+  it("does not decide before the thread list has loaded", () => {
+    expect(resolveReviewRunStatus({ ...base, shellsBootstrapped: false })).toBe("running");
+  });
+
+  it("keeps a prefilled draft drafted while the draft exists", () => {
+    expect(resolveReviewRunStatus({ ...base, startedDirectly: false, draftExists: true })).toBe(
+      "drafted",
+    );
+  });
+
+  it("calls a discarded draft gone", () => {
+    expect(resolveReviewRunStatus({ ...base, startedDirectly: false })).toBe("gone");
   });
 });

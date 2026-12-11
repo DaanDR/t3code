@@ -28,7 +28,11 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { cn, newMessageId, newThreadId } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { useProjects, useThreadShell } from "../../state/entities";
+import {
+  useAllEnvironmentShellsBootstrapped,
+  useProjects,
+  useThreadShell,
+} from "../../state/entities";
 import { readEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
 import { pullRequestEnvironment } from "../../state/pullRequests";
@@ -60,6 +64,8 @@ import {
   parseMyWorkConfig,
   parseReviewResult,
   parseSprintFile,
+  resolveReviewRunStatus,
+  type ReviewRunStatus,
   promptTitle,
   resultBelongsToRun,
   reviewResultPath,
@@ -873,7 +879,15 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
       startedAt: new Date().toISOString(),
     });
   };
-  const openReview = (thread: MyWorkReviewThread, status: ReviewStatus) => {
+  const openReview = (
+    thread: MyWorkReviewThread,
+    status: ReviewStatus,
+    event: MouseEvent<HTMLElement>,
+  ) => {
+    if (status === "gone") {
+      openPrLink(event, pr.url);
+      return;
+    }
     if (status === "drafted" && thread.draftId !== "") {
       void navigate({ to: "/draft/$draftId", params: { draftId: thread.draftId } });
       return;
@@ -887,14 +901,17 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
     [remembered.review, remembered.swarm]
       .filter((thread): thread is MyWorkReviewThread => thread !== null)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
-  const latestStatus = useReviewStatus(latest);
+  const latestStatus = useReviewStatus(latest, context.nowMs);
+  const reviewStatus = useReviewStatus(remembered.review, context.nowMs);
   const author = pr.authorName ?? pr.authorLogin;
   const ticket = row.tickets[0];
   return (
     <RowFrame
       tone="info"
       isNew={isNewSince(pr.updatedAt, context.lastLookedAt)}
-      onOpen={(event) => (latest ? openReview(latest, latestStatus) : openPrLink(event, pr.url))}
+      onOpen={(event) =>
+        latest ? openReview(latest, latestStatus, event) : openPrLink(event, pr.url)
+      }
       title={pr.title}
       meta={
         <>
@@ -949,7 +966,7 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
         context.project !== null ? (
           <>
             <ActionButton
-              primary={remembered.review === null}
+              primary={remembered.review === null || reviewStatus === "gone"}
               disabled={starting !== null}
               onClick={() => void start("review")}
             >
@@ -967,18 +984,22 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
   );
 }
 
-type ReviewStatus = "drafted" | "running" | "done";
+type ReviewStatus = ReviewRunStatus;
 
 function ReviewRunLine(props: {
   kind: ReviewKind;
   pr: MyWorkPullRequest;
   thread: MyWorkReviewThread;
   context: CardContext;
-  onOpen: (thread: MyWorkReviewThread, status: ReviewStatus) => void;
+  onOpen: (
+    thread: MyWorkReviewThread,
+    status: ReviewStatus,
+    event: MouseEvent<HTMLElement>,
+  ) => void;
 }) {
   const { kind, pr, thread, context } = props;
   const gt = useGT();
-  const status = useReviewStatus(thread);
+  const status = useReviewStatus(thread, context.nowMs);
   const resultTemplate = context.config.reviewResultFile;
   const resultQuery = useEnvironmentQuery(
     resultTemplate
@@ -1019,12 +1040,14 @@ function ReviewRunLine(props: {
         ? gt`running`
         : status === "done"
           ? gt`done`
-          : gt`drafted`;
+          : status === "gone"
+            ? gt`thread removed`
+            : gt`drafted`;
   const age = result?.finishedAt ?? thread.startedAt;
   return (
     <button
       type="button"
-      onClick={() => props.onOpen(thread, status)}
+      onClick={(event) => props.onOpen(thread, status, event)}
       className="flex items-center gap-1.5 self-start rounded px-1 text-2xs text-muted-foreground tabular-nums hover:bg-muted hover:text-foreground"
     >
       <span className="text-foreground/80">{label}:</span>
@@ -1037,7 +1060,7 @@ function ReviewRunLine(props: {
   );
 }
 
-function useReviewStatus(remembered: MyWorkReviewThread | null): ReviewStatus {
+function useReviewStatus(remembered: MyWorkReviewThread | null, nowMs: number): ReviewStatus {
   const shell = useThreadShell(
     remembered
       ? {
@@ -1046,8 +1069,24 @@ function useReviewStatus(remembered: MyWorkReviewThread | null): ReviewStatus {
         }
       : null,
   );
-  if (shell === null || shell.latestRun === null) {
-    return remembered !== null && remembered.draftId === "" ? "running" : "drafted";
-  }
-  return shell.latestRun.completedAt === null ? "running" : "done";
+  const shellsBootstrapped = useAllEnvironmentShellsBootstrapped();
+  const draftId = remembered?.draftId ?? "";
+  const draftExists = useComposerDraftStore((state) =>
+    draftId === "" ? false : state.getDraftSession(draftId as DraftId) !== null,
+  );
+  if (remembered === null) return "drafted";
+  return resolveReviewRunStatus({
+    thread:
+      shell === null
+        ? null
+        : {
+            hasRun: shell.latestRun !== null,
+            runCompleted: shell.latestRun !== null && shell.latestRun.completedAt !== null,
+          },
+    startedDirectly: remembered.draftId === "",
+    draftExists,
+    shellsBootstrapped,
+    startedAtMs: Date.parse(remembered.startedAt),
+    nowMs,
+  });
 }

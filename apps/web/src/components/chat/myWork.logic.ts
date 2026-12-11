@@ -375,3 +375,29 @@ export function promptTitle(prompt: string): string {
   const line = prompt.trim().split("\n", 1)[0]?.trim() ?? "";
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 }
+
+export type ReviewRunStatus = "drafted" | "running" | "done" | "gone";
+
+/** A thread can lag behind its start for a moment, so only a missing thread past this is gone. */
+export const REVIEW_THREAD_GRACE_MS = 2 * 60_000;
+
+export function resolveReviewRunStatus(input: {
+  readonly thread: { readonly hasRun: boolean; readonly runCompleted: boolean } | null;
+  readonly startedDirectly: boolean;
+  readonly draftExists: boolean;
+  readonly shellsBootstrapped: boolean;
+  readonly startedAtMs: number;
+  readonly nowMs: number;
+}): ReviewRunStatus {
+  if (input.thread !== null) {
+    if (input.thread.hasRun) return input.thread.runCompleted ? "done" : "running";
+    return input.startedDirectly ? "running" : "drafted";
+  }
+  if (!input.startedDirectly && input.draftExists) return "drafted";
+  const settling =
+    !input.shellsBootstrapped ||
+    !Number.isFinite(input.startedAtMs) ||
+    input.nowMs - input.startedAtMs < REVIEW_THREAD_GRACE_MS;
+  if (settling) return input.startedDirectly ? "running" : "drafted";
+  return "gone";
+}
