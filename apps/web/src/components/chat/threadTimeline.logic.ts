@@ -1,4 +1,26 @@
-import type { ChatAttachment } from "@t3tools/contracts";
+import {
+  idleCompactionOf,
+  type ChatAttachment,
+  type OrchestrationV2ConversationMessage,
+} from "@t3tools/contracts";
+import type { ThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
+import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+
+/**
+ * Who started a user-role turn. Only "you" is something the person typed in this chat; the rest
+ * are sent for them: a guest, a scheduled task, another agent, T3 Code itself, an automatic
+ * compaction, a finished subagent, a background wake, or a workflow script.
+ */
+export type TimelineTurnSource =
+  | "you"
+  | "guest"
+  | "scheduled"
+  | "agent"
+  | "t3code"
+  | "compaction"
+  | "subagent"
+  | "wake"
+  | "workflow";
 
 /** The fields of a conversation message the timeline reads. */
 export interface TimelineSourceMessage {
@@ -8,6 +30,61 @@ export interface TimelineSourceMessage {
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly runId: string | null;
   readonly createdAtMs: number;
+  /** Who sent a user message; absent means the person typed it. */
+  readonly source?: TimelineTurnSource;
+}
+
+export type TimelineClassifiableMessage = Pick<
+  OrchestrationV2ConversationMessage,
+  | "id"
+  | "role"
+  | "text"
+  | "attachments"
+  | "createdBy"
+  | "creationSource"
+  | "scheduledTaskId"
+  | "senderThreadId"
+  | "idleCompaction"
+  | "notification"
+  | "delegatedCompletion"
+  | "workflowScript"
+  | "context"
+>;
+
+/**
+ * Who sent a message and the text a person should read for it. A wake shows its notification's
+ * summary and a guest message the guest's own words, not the note written for the agent.
+ */
+export function classifyTimelineMessage(message: TimelineClassifiableMessage): {
+  readonly source: TimelineTurnSource | undefined;
+  readonly text: string;
+} {
+  if (message.role !== "user") return { source: undefined, text: message.text };
+  if (idleCompactionOf(message) !== undefined) return { source: "compaction", text: message.text };
+  if (message.delegatedCompletion !== undefined) {
+    return { source: "subagent", text: message.text };
+  }
+  if (message.notification !== undefined) {
+    const kind = message.notification.source.kind;
+    return {
+      source: kind === "delegated_task" || kind === "subagent" ? "subagent" : "wake",
+      text: message.notification.summary,
+    };
+  }
+  if (message.workflowScript === true) return { source: "workflow", text: message.text };
+  const presentation = resolveUserMessagePresentation(message);
+  switch (presentation.attribution) {
+    case "guest":
+      return { source: "guest", text: presentation.text };
+    case "automation":
+      return { source: "scheduled", text: presentation.text };
+    case "agent":
+      return { source: "agent", text: presentation.text };
+    case "t3code":
+      return { source: "t3code", text: presentation.text };
+    case null:
+      return { source: "you", text: presentation.text };
+  }
 }
 
 export interface TimelineTurn {
@@ -15,6 +92,8 @@ export interface TimelineTurn {
   readonly messageId: string;
   readonly runId: string | null;
   readonly role: "user" | "assistant";
+  /** Who started a user turn; null for the agent's own replies. */
+  readonly source: TimelineTurnSource | null;
   readonly createdAtMs: number;
   readonly text: string;
   /** Earlier assistant messages of the same run that the row folds away. */
@@ -75,6 +154,7 @@ export function deriveTimelineTurns(
     oldestFirst.push({
       messageId: message.id,
       role,
+      source: role === "user" ? (message.source ?? "you") : null,
       runId: message.runId,
       createdAtMs: message.createdAtMs,
       text: message.text,
@@ -288,4 +368,108 @@ function fileNameOf(path: string): string {
       .replace(/[-_]+/g, " ")
       .trim() || name
   );
+}
+
+/** The newest agent reply that says something; a run that just started has no text yet. */
+export function latestAnswerTurn(turns: ReadonlyArray<TimelineTurn>): TimelineTurn | null {
+  return turns.find((turn) => turn.role === "assistant" && turn.text.trim().length > 0) ?? null;
+}
+
+/** Whether two moments fall on the same local calendar day. */
+export function isSameLocalDay(aMs: number, bMs: number, timeZone?: string): boolean {
+  return localDayKey(aMs, timeZone) === localDayKey(bMs, timeZone);
+}
+
+/**
+ * The turn the "since last visit" divider goes above: the newest turn from before the visit.
+ * Null when there was no earlier visit, nothing is newer, or nothing is older.
+ */
+export function visitDividerTurnId(
+  turns: ReadonlyArray<Pick<TimelineTurn, "messageId" | "createdAtMs">>,
+  lastVisitedAtMs: number | null,
+): string | null {
+  if (lastVisitedAtMs === null || Number.isNaN(lastVisitedAtMs)) return null;
+  const firstOlder = turns.findIndex((turn) => turn.createdAtMs <= lastVisitedAtMs);
+  if (firstOlder <= 0) return null;
+  return turns[firstOlder]?.messageId ?? null;
+}
+
+export type TimelineNextStep =
+  | {
+      readonly kind: "asked";
+      /** Null when a subagent is the one asking, so the question is in its thread. */
+      readonly text: string | null;
+      readonly atMs: number;
+    }
+  | { readonly kind: "approval"; readonly text: string | null; readonly atMs: number }
+  | { readonly kind: "request" }
+  | { readonly kind: "connection"; readonly status: "connecting" | "reconnecting" | "offline" }
+  | { readonly kind: "running"; readonly subagents: number }
+  | { readonly kind: "waiting"; readonly on: "thread" | "background"; readonly subagents: number }
+  | { readonly kind: "failed"; readonly error: string | null }
+  | { readonly kind: "limited"; readonly resetsAtMs: number | null }
+  | { readonly kind: "plan" }
+  | { readonly kind: "idle"; readonly subagents: number };
+
+/**
+ * What the thread needs next, following the sidebar's status so the two never disagree. The
+ * pending question or approval adds its words; the run's error only shows while the run failed.
+ */
+export function resolveTimelineNextStep(input: {
+  /** The sidebar's status for the thread, from `resolveThreadListStatus`. */
+  readonly status: ThreadListStatus;
+  readonly question: { readonly text: string; readonly atMs: number | null } | null;
+  readonly approval: { readonly text: string | null; readonly atMs: number | null } | null;
+  readonly pendingUserInputAtMs: number | null;
+  readonly blockedOnThreadWait: boolean;
+  readonly lastError: string | null;
+  readonly usageLimitResetAtMs: number | null;
+  readonly planReady: boolean;
+  readonly runningSubagentCount: number;
+  readonly nowMs: number;
+}): TimelineNextStep {
+  const subagents = input.runningSubagentCount;
+  switch (input.status) {
+    case "approval":
+      return {
+        kind: "approval",
+        text: input.approval?.text ?? null,
+        atMs: input.approval?.atMs ?? input.nowMs,
+      };
+    case "input":
+      return {
+        kind: "asked",
+        text: input.question?.text ?? null,
+        atMs: input.question?.atMs ?? input.pendingUserInputAtMs ?? input.nowMs,
+      };
+    case "request":
+      return { kind: "request" };
+    case "connecting":
+    case "reconnecting":
+    case "offline":
+      return { kind: "connection", status: input.status };
+    case "preparing":
+    case "working":
+      return { kind: "running", subagents };
+    case "waiting":
+      return {
+        kind: "waiting",
+        on: input.blockedOnThreadWait ? "thread" : "background",
+        subagents,
+      };
+    case "failed": {
+      const error = input.lastError?.trim();
+      return { kind: "failed", error: error ? error : null };
+    }
+    case "limited":
+      return {
+        kind: "limited",
+        resetsAtMs:
+          input.usageLimitResetAtMs !== null && input.usageLimitResetAtMs > input.nowMs
+            ? input.usageLimitResetAtMs
+            : null,
+      };
+    case "ready":
+      return input.planReady ? { kind: "plan" } : { kind: "idle", subagents };
+  }
 }

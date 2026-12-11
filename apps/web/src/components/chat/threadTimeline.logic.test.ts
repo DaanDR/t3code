@@ -3,15 +3,21 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   attachShotsToTurns,
+  classifyTimelineMessage,
   collectTimelineShots,
   deriveTimelineTurns,
   extractTimelineLinks,
   firstSentence,
   formatGap,
   groupTimelineByDay,
+  isSameLocalDay,
+  latestAnswerTurn,
+  resolveTimelineNextStep,
   summarizeMessageText,
+  type TimelineClassifiableMessage,
   type TimelineShotSourceItem,
   type TimelineSourceMessage,
+  visitDividerTurnId,
 } from "./threadTimeline.logic";
 
 const T0 = Date.UTC(2026, 11, 10, 16, 0);
@@ -263,5 +269,221 @@ describe("attachShotsToTurns", () => {
       u2: ["output:s2:0"],
       u1: ["output:s3:0"],
     });
+  });
+});
+
+function rawMessage(overrides: Partial<TimelineClassifiableMessage>): TimelineClassifiableMessage {
+  return {
+    id: "m1",
+    role: "user",
+    text: "Fix the login page",
+    attachments: [],
+    createdBy: "user",
+    creationSource: "web",
+    ...overrides,
+  } as TimelineClassifiableMessage;
+}
+
+describe("classifyTimelineMessage", () => {
+  it("tells messages the person typed apart from ones sent for them", () => {
+    const cases = [
+      rawMessage({}),
+      rawMessage({ text: "/compact", createdBy: "agent", creationSource: "server" }),
+      rawMessage({
+        notification: {
+          source: { kind: "monitor" },
+          outcome: "completed",
+          summary: "CI finished on #42",
+        },
+      } as Partial<TimelineClassifiableMessage>),
+      rawMessage({
+        notification: {
+          source: { kind: "delegated_task", taskIds: [] },
+          outcome: "completed",
+          summary: "Review done",
+        },
+      } as Partial<TimelineClassifiableMessage>),
+      rawMessage({
+        delegatedCompletion: { parentRunId: "run-1", generation: 1, taskIds: [] },
+      } as unknown as Partial<TimelineClassifiableMessage>),
+      rawMessage({ workflowScript: true }),
+      rawMessage({ scheduledTaskId: "task-1" } as Partial<TimelineClassifiableMessage>),
+      rawMessage({ createdBy: "agent", creationSource: "mcp" }),
+      rawMessage({ createdBy: "agent", creationSource: "server", text: "Continue" }),
+      rawMessage({ role: "assistant", createdBy: "agent" }),
+    ];
+
+    expect(
+      cases.map((message) => classifyTimelineMessage(message).source),
+      "typed, compaction, wake, subagent notice, subagent completion, workflow, scheduled, agent, T3 Code, reply",
+    ).toEqual([
+      "you",
+      "compaction",
+      "wake",
+      "subagent",
+      "subagent",
+      "workflow",
+      "scheduled",
+      "agent",
+      "t3code",
+      undefined,
+    ]);
+  });
+
+  it("shows a wake's summary instead of the note written for the agent", () => {
+    expect(
+      classifyTimelineMessage(
+        rawMessage({
+          text: "[T3 Code: a background command finished]",
+          notification: {
+            source: { kind: "command" },
+            outcome: "failed",
+            summary: "Tests failed",
+          },
+        } as Partial<TimelineClassifiableMessage>),
+      ).text,
+      "the notification summary",
+    ).toBe("Tests failed");
+  });
+
+  it("carries the source onto the turn, and replies have none", () => {
+    const turns = deriveTimelineTurns([
+      message({ id: "u1", source: "wake", createdAtMs: T0 }),
+      message({ id: "a1", role: "assistant", runId: "run-1", createdAtMs: T0 + MINUTE }),
+      message({ id: "u2", createdAtMs: T0 + 2 * MINUTE }),
+    ]);
+
+    expect(
+      turns.map((turn) => [turn.messageId, turn.source]),
+      "a user message without a source counts as typed",
+    ).toEqual([
+      ["u2", "you"],
+      ["a1", null],
+      ["u1", "wake"],
+    ]);
+  });
+});
+
+describe("latestAnswerTurn", () => {
+  it("skips a reply that has no text yet", () => {
+    const turns = deriveTimelineTurns([
+      message({ id: "a1", role: "assistant", runId: "run-1", text: "Fixed it.", createdAtMs: T0 }),
+      message({ id: "u1", text: "Next", createdAtMs: T0 + MINUTE }),
+      message({
+        id: "a2",
+        role: "assistant",
+        runId: "run-2",
+        text: "",
+        createdAtMs: T0 + 2 * MINUTE,
+      }),
+    ]);
+
+    expect(latestAnswerTurn(turns)?.messageId, "the newest reply with words").toBe("a1");
+  });
+});
+
+describe("isSameLocalDay", () => {
+  it("compares calendar days in the given zone", () => {
+    const evening = Date.UTC(2026, 11, 10, 21, 0);
+    const pastMidnightInAmsterdam = Date.UTC(2026, 11, 10, 23, 30);
+    expect(
+      [
+        isSameLocalDay(evening, pastMidnightInAmsterdam, "Europe/Amsterdam"),
+        isSameLocalDay(evening, pastMidnightInAmsterdam, "America/New_York"),
+      ],
+      "22:00 and 00:30 are different days in Amsterdam, both afternoon in New York",
+    ).toEqual([false, true]);
+  });
+});
+
+describe("visitDividerTurnId", () => {
+  const turns = [
+    { messageId: "new-2", createdAtMs: T0 + 30 * MINUTE },
+    { messageId: "new-1", createdAtMs: T0 + 20 * MINUTE },
+    { messageId: "old-1", createdAtMs: T0 + 5 * MINUTE },
+    { messageId: "old-2", createdAtMs: T0 },
+  ];
+
+  it("goes above the newest turn from before the visit", () => {
+    expect(visitDividerTurnId(turns, T0 + 10 * MINUTE), "between new-1 and old-1").toBe("old-1");
+  });
+
+  it("is absent without an earlier visit, when nothing is newer, or when nothing is older", () => {
+    expect(
+      [
+        visitDividerTurnId(turns, null),
+        visitDividerTurnId(turns, T0 + 40 * MINUTE),
+        visitDividerTurnId(turns, T0 - MINUTE),
+      ],
+      "no divider in any of these",
+    ).toEqual([null, null, null]);
+  });
+});
+
+describe("resolveTimelineNextStep", () => {
+  const base = {
+    question: null,
+    approval: null,
+    pendingUserInputAtMs: null,
+    blockedOnThreadWait: false,
+    lastError: null,
+    usageLimitResetAtMs: null,
+    planReady: false,
+    runningSubagentCount: 0,
+    nowMs: T0,
+  } as const;
+
+  it("follows the sidebar status and adds the pending request's words", () => {
+    expect(
+      [
+        resolveTimelineNextStep({
+          ...base,
+          status: "input",
+          question: { text: "Strict or loose?", atMs: T0 - MINUTE },
+        }),
+        resolveTimelineNextStep({
+          ...base,
+          status: "input",
+          pendingUserInputAtMs: T0 - 2 * MINUTE,
+        }),
+        resolveTimelineNextStep({
+          ...base,
+          status: "approval",
+          approval: { text: "rm -rf dist", atMs: null },
+        }),
+      ],
+      "a question, a subagent's question, and an approval",
+    ).toEqual([
+      { kind: "asked", text: "Strict or loose?", atMs: T0 - MINUTE },
+      { kind: "asked", text: null, atMs: T0 - 2 * MINUTE },
+      { kind: "approval", text: "rm -rf dist", atMs: T0 },
+    ]);
+  });
+
+  it("names failures, limits, plans and waits", () => {
+    expect(
+      [
+        resolveTimelineNextStep({ ...base, status: "failed", lastError: "  Rate limited  " }),
+        resolveTimelineNextStep({ ...base, status: "failed", lastError: "" }),
+        resolveTimelineNextStep({ ...base, status: "limited", usageLimitResetAtMs: T0 + MINUTE }),
+        resolveTimelineNextStep({ ...base, status: "limited", usageLimitResetAtMs: T0 - MINUTE }),
+        resolveTimelineNextStep({ ...base, status: "ready", planReady: true }),
+        resolveTimelineNextStep({ ...base, status: "waiting", blockedOnThreadWait: true }),
+        resolveTimelineNextStep({ ...base, status: "working", runningSubagentCount: 2 }),
+        resolveTimelineNextStep({ ...base, status: "offline" }),
+        resolveTimelineNextStep({ ...base, status: "ready" }),
+      ],
+      "a reset time in the past is dropped",
+    ).toEqual([
+      { kind: "failed", error: "Rate limited" },
+      { kind: "failed", error: null },
+      { kind: "limited", resetsAtMs: T0 + MINUTE },
+      { kind: "limited", resetsAtMs: null },
+      { kind: "plan" },
+      { kind: "waiting", on: "thread", subagents: 0 },
+      { kind: "running", subagents: 2 },
+      { kind: "connection", status: "offline" },
+      { kind: "idle", subagents: 0 },
+    ]);
   });
 });
