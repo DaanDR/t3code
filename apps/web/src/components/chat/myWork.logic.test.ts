@@ -9,7 +9,10 @@ import {
   isNewSince,
   isSprintStale,
   parseMyWorkConfig,
+  parseReviewResult,
   parseSprintFile,
+  resultBelongsToRun,
+  reviewResultPath,
   ticketKeysIn,
   type MyWorkPullRequest,
   type SprintFile,
@@ -324,6 +327,43 @@ describe("drafts", () => {
         [51, "draft", "checks-failing"],
       ]),
     );
+  });
+});
+
+describe("review results", () => {
+  it("reads the finding count a review thread wrote", () => {
+    expect(parseReviewResult('{"findings":3,"finishedAt":"2026-01-10T10:00:00Z"}')).toEqual({
+      findings: 3,
+      finishedAt: "2026-01-10T10:00:00Z",
+    });
+    expect(parseReviewResult('{"findings":"2"}')).toEqual({ findings: 2, finishedAt: null });
+  });
+
+  it("treats anything malformed as no result yet", () => {
+    expect(parseReviewResult("")).toBeNull();
+    expect(parseReviewResult("not json")).toBeNull();
+    expect(parseReviewResult('{"findings":-1}')).toBeNull();
+    expect(parseReviewResult('{"findings":1.5}')).toBeNull();
+    expect(parseReviewResult('{"findings":"<n>"}')).toBeNull();
+    expect(parseReviewResult("[]")).toBeNull();
+    expect(parseReviewResult('{"findings":0,"finishedAt":"yesterday"}')).toEqual({
+      findings: 0,
+      finishedAt: null,
+    });
+  });
+
+  it("ignores a result left by an earlier review of the same pull request", () => {
+    const result = { findings: 1, finishedAt: "2026-01-10T10:00:00Z" };
+    expect(resultBelongsToRun(result, "2026-01-10T09:00:00Z")).toBe(true);
+    expect(resultBelongsToRun(result, "2026-01-10T12:00:00Z")).toBe(false);
+    expect(resultBelongsToRun({ findings: 1, finishedAt: null }, "2026-01-10T12:00:00Z")).toBe(
+      true,
+    );
+    expect(resultBelongsToRun(null, "2026-01-10T12:00:00Z")).toBe(false);
+  });
+
+  it("fills the result path per pull request and kind", () => {
+    expect(reviewResultPath("~/out/{number}-{kind}.json", 12, "swarm")).toBe("~/out/12-swarm.json");
   });
 });
 
