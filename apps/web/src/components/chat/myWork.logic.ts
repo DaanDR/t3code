@@ -20,6 +20,7 @@ const MyWorkConfigSchema = Schema.Struct({
     pickUp: Schema.NonEmptyString,
     review: Schema.NonEmptyString,
     swarm: Schema.NonEmptyString,
+    combined: Schema.optional(Schema.NonEmptyString),
     fix: Schema.NonEmptyString,
   }),
 });
@@ -327,7 +328,7 @@ export function sprintSyncLanded(baseline: string | null, current: string | null
   return current !== null && current !== baseline;
 }
 
-export type ReviewKind = "review" | "swarm";
+export type ReviewKind = "review" | "swarm" | "combined";
 
 export interface ReviewResult {
   readonly findings: number;

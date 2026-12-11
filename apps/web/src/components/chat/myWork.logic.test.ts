@@ -367,6 +367,9 @@ describe("review results", () => {
 
   it("fills the result path per pull request and kind", () => {
     expect(reviewResultPath("~/out/{number}-{kind}.json", 12, "swarm")).toBe("~/out/12-swarm.json");
+    expect(reviewResultPath("~/out/{number}-{kind}.json", 12, "combined")).toBe(
+      "~/out/12-combined.json",
+    );
   });
 });
 
@@ -402,6 +405,12 @@ describe("parsing", () => {
     expect(
       parseMyWorkConfig(JSON.stringify({ ...valid, sprintSyncRequest: { cwd: "/x" } })),
     ).toBeNull();
+    expect(
+      parseMyWorkConfig(
+        JSON.stringify({ ...valid, prompts: { ...valid.prompts, combined: "both {number}" } }),
+      )?.prompts.combined,
+    ).toBe("both {number}");
+    expect(parseMyWorkConfig(JSON.stringify(valid))?.prompts.combined).toBeUndefined();
     expect(parseMyWorkConfig(JSON.stringify({ ...valid, prompts: {} }))).toBeNull();
     expect(parseMyWorkConfig("not json")).toBeNull();
   });
