@@ -7,7 +7,7 @@ export interface MyWorkReviewThread {
   readonly environmentId: string;
   readonly threadId: string;
   readonly draftId: string;
-  readonly kind: "review" | "swarm";
+  readonly kind: "review" | "swarm" | "combined";
   readonly startedAt: string;
 }
 

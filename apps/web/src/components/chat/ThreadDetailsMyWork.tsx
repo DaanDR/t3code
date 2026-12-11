@@ -846,7 +846,7 @@ function PullRequestRow(props: {
 
 const ChainLink = () => <span className="opacity-50">→</span>;
 
-const REVIEW_KINDS: ReadonlyArray<ReviewKind> = ["review", "swarm"];
+const REVIEW_KINDS: ReadonlyArray<ReviewKind> = ["combined", "review", "swarm"];
 
 function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context: CardContext }) {
   const { row, context } = props;
@@ -860,12 +860,21 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
   const swarmThread = useMyWorkStore(
     (state) => state.reviewThreadsByUrl[reviewThreadKey("swarm", pr.url)] ?? null,
   );
-  const remembered = { review: reviewThread, swarm: swarmThread };
+  const combinedThread = useMyWorkStore(
+    (state) => state.reviewThreadsByUrl[reviewThreadKey("combined", pr.url)] ?? null,
+  );
+  const remembered = { review: reviewThread, swarm: swarmThread, combined: combinedThread };
+  const combinedPrompt = context.config.prompts.combined;
   const [starting, setStarting] = useState<ReviewKind | null>(null);
   const start = async (kind: ReviewKind) => {
     if (starting !== null) return;
     const template =
-      kind === "review" ? context.config.prompts.review : context.config.prompts.swarm;
+      kind === "combined"
+        ? combinedPrompt
+        : kind === "review"
+          ? context.config.prompts.review
+          : context.config.prompts.swarm;
+    if (template === undefined) return;
     setStarting(kind);
     const started = await context
       .launchAndSend(fillPrompt(template, { number: pr.number }))
@@ -903,6 +912,7 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
   const latestStatus = useReviewStatus(latest, context.nowMs);
   const reviewStatus = useReviewStatus(remembered.review, context.nowMs);
+  const combinedStatus = useReviewStatus(remembered.combined, context.nowMs);
   const author = pr.authorName ?? pr.authorLogin;
   const ticket = row.tickets[0];
   return (
@@ -944,7 +954,7 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
         </>
       }
       extra={
-        remembered.review || remembered.swarm ? (
+        remembered.review || remembered.swarm || remembered.combined ? (
           <div className="mt-1 flex flex-col gap-0.5 ps-0.5">
             {REVIEW_KINDS.map((kind) => {
               const thread = remembered[kind];
@@ -964,20 +974,31 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
       }
       actions={
         context.project !== null ? (
-          <>
+          combinedPrompt !== undefined ? (
             <ActionButton
-              primary={remembered.review === null || reviewStatus === "gone"}
+              primary={remembered.combined === null || combinedStatus === "gone"}
               disabled={starting !== null}
-              onClick={() => void start("review")}
+              onClick={() => void start("combined")}
             >
               <PlayIcon className="size-2.5" aria-hidden />
-              {starting === "review" ? gt`Starting…` : gt`Review`}
+              {starting === "combined" ? gt`Starting…` : gt`Review`}
             </ActionButton>
-            <ActionButton disabled={starting !== null} onClick={() => void start("swarm")}>
-              <UsersIcon className="size-2.5" aria-hidden />
-              {starting === "swarm" ? gt`Starting…` : gt`Gemini swarm`}
-            </ActionButton>
-          </>
+          ) : (
+            <>
+              <ActionButton
+                primary={remembered.review === null || reviewStatus === "gone"}
+                disabled={starting !== null}
+                onClick={() => void start("review")}
+              >
+                <PlayIcon className="size-2.5" aria-hidden />
+                {starting === "review" ? gt`Starting…` : gt`Review`}
+              </ActionButton>
+              <ActionButton disabled={starting !== null} onClick={() => void start("swarm")}>
+                <UsersIcon className="size-2.5" aria-hidden />
+                {starting === "swarm" ? gt`Starting…` : gt`Gemini swarm`}
+              </ActionButton>
+            </>
+          )
         ) : null
       }
     />
@@ -1030,7 +1051,7 @@ function ReviewRunLine(props: {
   const file = resultQuery.data;
   const parsed = file && file.exists !== false ? parseReviewResult(file.contents) : null;
   const result = resultBelongsToRun(parsed, thread.startedAt) ? parsed : null;
-  const label = kind === "review" ? gt`Review` : gt`Swarm`;
+  const label = kind === "combined" ? gt`Review` : kind === "review" ? gt`Claude` : gt`Swarm`;
   const state =
     result !== null
       ? result.findings === 1
