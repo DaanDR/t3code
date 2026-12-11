@@ -237,6 +237,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               <ThreadDetailsTimeline
                 environmentId={props.environmentId}
                 threadId={props.threadId}
+                workspaceRoot={props.gitCwd}
               />
             ) : null,
           environment: show.environment ? (

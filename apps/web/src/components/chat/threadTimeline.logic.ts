@@ -13,6 +13,7 @@ export interface TimelineSourceMessage {
 export interface TimelineTurn {
   /** The message the row shows: the user's message, or the last assistant message of a run. */
   readonly messageId: string;
+  readonly runId: string | null;
   readonly role: "user" | "assistant";
   readonly createdAtMs: number;
   readonly text: string;
@@ -50,8 +51,7 @@ export function deriveTimelineTurns(
   const ordered = messages
     .filter((message) => message.role !== "system")
     .toSorted((a, b) => a.createdAtMs - b.createdAtMs);
-  const oldestFirst: Array<Omit<TimelineTurn, "gapBeforeMs"> & { readonly runId: string | null }> =
-    [];
+  const oldestFirst: Array<Omit<TimelineTurn, "gapBeforeMs">> = [];
   for (const message of ordered) {
     const role = message.role === "user" ? "user" : "assistant";
     const previous = oldestFirst.at(-1);
@@ -83,8 +83,7 @@ export function deriveTimelineTurns(
     });
   }
   return oldestFirst
-    .map(({ runId: _runId, ...rest }, index) => {
-      const turn = rest;
+    .map((turn, index) => {
       const below = oldestFirst[index - 1];
       const gap = below ? turn.createdAtMs - below.createdAtMs : null;
       return {
@@ -191,4 +190,102 @@ export function formatGap(ms: number): string {
   if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
   if (hours > 0) return rest > 0 ? `${hours}h ${rest}m` : `${hours}h`;
   return `${rest}m`;
+}
+
+/** Where a screenshot's bytes come from: a file the agent opened, or an image a tool returned. */
+export type TimelineShotSource =
+  | { readonly kind: "viewed"; readonly path: string }
+  | { readonly kind: "output"; readonly itemId: string; readonly index: number };
+
+export interface TimelineShot {
+  readonly key: string;
+  readonly source: TimelineShotSource;
+  readonly title: string;
+  readonly atMs: number;
+  readonly runId: string | null;
+}
+
+/** The fields of a tool call the screenshot list reads. */
+export interface TimelineShotSourceItem {
+  readonly id: string;
+  readonly runId: string | null;
+  readonly status: string;
+  readonly title: string | null;
+  readonly toolName: string | null;
+  /** The image file the tool opened, already checked as previewable. */
+  readonly viewedImagePath: string | null;
+  /** How many images the tool returned in its output. */
+  readonly outputImageCount: number;
+  readonly atMs: number;
+}
+
+/**
+ * Images the agent looked at, newest first: each opened file once (at its latest viewing)
+ * and every image a finished tool returned. Running and failed calls have no image yet.
+ */
+export function collectTimelineShots(
+  items: ReadonlyArray<TimelineShotSourceItem>,
+): ReadonlyArray<TimelineShot> {
+  const viewed = new Map<string, TimelineShot>();
+  const output: TimelineShot[] = [];
+  for (const item of items) {
+    if (item.status !== "completed") continue;
+    if (item.viewedImagePath !== null) {
+      const previous = viewed.get(item.viewedImagePath);
+      if (previous && previous.atMs >= item.atMs) continue;
+      viewed.set(item.viewedImagePath, {
+        key: `viewed:${item.viewedImagePath}`,
+        source: { kind: "viewed", path: item.viewedImagePath },
+        title: fileNameOf(item.viewedImagePath),
+        atMs: item.atMs,
+        runId: item.runId,
+      });
+      continue;
+    }
+    for (let index = 0; index < item.outputImageCount; index += 1) {
+      output.push({
+        key: `output:${item.id}:${index}`,
+        source: { kind: "output", itemId: item.id, index },
+        title: item.title?.trim() || item.toolName?.trim() || "",
+        atMs: item.atMs,
+        runId: item.runId,
+      });
+    }
+  }
+  return [...viewed.values(), ...output].toSorted((a, b) => b.atMs - a.atMs);
+}
+
+/**
+ * Puts each screenshot under the turn it belongs to: the agent's answer of the same run, or
+ * else the latest turn at or before it. Keys are message ids; each list stays newest first.
+ */
+export function attachShotsToTurns(
+  turns: ReadonlyArray<TimelineTurn>,
+  shots: ReadonlyArray<TimelineShot>,
+): ReadonlyMap<string, ReadonlyArray<TimelineShot>> {
+  const byTurn = new Map<string, TimelineShot[]>();
+  const oldest = turns.at(-1);
+  for (const shot of shots) {
+    const owner =
+      (shot.runId !== null
+        ? turns.find((turn) => turn.role === "assistant" && turn.runId === shot.runId)
+        : undefined) ??
+      turns.find((turn) => turn.createdAtMs <= shot.atMs) ??
+      oldest;
+    if (!owner) continue;
+    const list = byTurn.get(owner.messageId);
+    if (list) list.push(shot);
+    else byTurn.set(owner.messageId, [shot]);
+  }
+  return byTurn;
+}
+
+function fileNameOf(path: string): string {
+  const name = path.split(/[\\/]/).at(-1) ?? path;
+  return (
+    name
+      .replace(/\.(png|jpe?g|gif|webp|avif|bmp)$/i, "")
+      .replace(/[-_]+/g, " ")
+      .trim() || name
+  );
 }
