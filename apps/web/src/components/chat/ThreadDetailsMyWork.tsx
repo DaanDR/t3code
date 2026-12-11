@@ -2,13 +2,15 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { resolvePromptLinkModelSelection } from "@t3tools/client-runtime/prompt-links";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type {
-  EnvironmentId,
-  ProjectId,
-  PullRequestListEntry,
-  ScopedThreadRef,
-  ThreadId,
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type EnvironmentId,
+  type ProjectId,
+  type PullRequestListEntry,
+  type ScopedThreadRef,
+  type ThreadId,
 } from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -24,13 +26,20 @@ import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
-import { cn } from "../../lib/utils";
+import { cn, newMessageId, newThreadId } from "../../lib/utils";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useProjects, useThreadShell } from "../../state/entities";
 import { readEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
 import { pullRequestEnvironment } from "../../state/pullRequests";
 import { useEnvironmentQuery } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+import { threadEnvironment } from "../../state/threads";
+import { vcsEnvironment } from "../../state/vcs";
+import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { DEFAULT_INTERACTION_MODE } from "../../types";
+import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
+import { resolveDefaultWorktreeBaseBranch } from "../BranchToolbar.logic";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   usePullRequestHandoffs,
@@ -50,6 +59,7 @@ import {
   parseMyWorkConfig,
   parseReviewResult,
   parseSprintFile,
+  promptTitle,
   resultBelongsToRun,
   reviewResultPath,
   SPRINT_SYNC_TIMEOUT_MS,
@@ -110,6 +120,10 @@ interface CardContext {
   readonly lastLookedAt: string | null;
   readonly threadRef: ScopedThreadRef;
   readonly launch: (prompt: string) => Promise<{ draftId: DraftId; threadId: ThreadId } | null>;
+  /** Starts a worktree thread and sends the prompt at once; falls back to a prefilled draft. */
+  readonly launchAndSend: (
+    prompt: string,
+  ) => Promise<{ threadId: ThreadId; draftId: DraftId | null } | null>;
   /** Bumped by the card's refresh, so rows re-read what they load themselves. */
   readonly refreshKey: number;
 }
@@ -121,6 +135,7 @@ function MyWorkCard(props: {
 }) {
   const { config, environmentId } = props;
   const gt = useGT();
+  const navigate = useNavigate();
   const nowMs = Date.parse(`${useNowMinute()}:00Z`);
   const sprintQuery = useEnvironmentQuery(
     projectEnvironment.readFile({
@@ -172,6 +187,14 @@ function MyWorkCard(props: {
   );
   const viewerLogin =
     Object.values(teamQuery.data?.viewers ?? authoredQuery.data?.viewers ?? {})[0] ?? null;
+  const refsQuery = useEnvironmentQuery(
+    project
+      ? vcsEnvironment.listRefs({
+          environmentId,
+          input: { cwd: project.workspaceRoot, limit: 10 },
+        })
+      : null,
+  );
   const [refreshKey, setRefreshKey] = useState(0);
   const refreshSprint = sprintQuery.refresh;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-reads the sprint file an outside job rewrites, since a file read only refreshes on mount
@@ -227,6 +250,100 @@ function MyWorkCard(props: {
     return opened;
   };
 
+  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
+  const launchAndSend: CardContext["launchAndSend"] = async (prompt) => {
+    if (project === null) return null;
+    const resolved = resolvePromptLinkModelSelection(
+      readEnvironmentProviders(environmentId) ?? [],
+      { provider: config.model.provider.toLowerCase(), model: config.model.model },
+    );
+    const baseBranch = resolveDefaultWorktreeBaseBranch(refsQuery.data?.refs ?? []);
+    // Without the pinned model or a base branch the composer has to settle them, so it opens.
+    if (resolved === null || baseBranch === null) {
+      const opened = await launch(prompt);
+      return opened === null ? null : { threadId: opened.threadId, draftId: opened.draftId };
+    }
+    const approval = await ensureWorktreeLayoutApproved({
+      environmentId,
+      projectId: project.id,
+      projectTitle: project.title,
+    });
+    if (approval.status === "cancelled") return null;
+    if (approval.status === "blocked") {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not start the thread`,
+        description: approval.message,
+      });
+      return null;
+    }
+    const serverSettings =
+      appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings ??
+      DEFAULT_SERVER_SETTINGS;
+    const projectSettings = resolveProjectSettings(serverSettings, project.id, project).settings;
+    const runtimeMode = projectSettings.defaultRuntimeMode;
+    const threadId = newThreadId();
+    const createdAt = new Date().toISOString();
+    const title = promptTitle(prompt);
+    const result = await startTurn({
+      environmentId,
+      input: {
+        threadId,
+        message: { messageId: newMessageId(), role: "user", text: prompt, attachments: [] },
+        modelSelection: resolved.selection,
+        titleSeed: title,
+        runtimeMode,
+        interactionMode: DEFAULT_INTERACTION_MODE,
+        dispatchMode: "auto",
+        bootstrap: {
+          createThread: {
+            projectId: project.id,
+            title,
+            modelSelection: resolved.selection,
+            runtimeMode,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            branch: baseBranch,
+            worktreePath: null,
+            createdAt,
+          },
+          prepareWorktree: {
+            projectCwd: project.workspaceRoot,
+            baseBranch,
+            ...(projectSettings.newWorktreesStartFromOrigin ? { startFromOrigin: true } : {}),
+          },
+          runSetupScript: true,
+        },
+        createdAt,
+      },
+    });
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not start the thread`,
+          description: String(squashAtomCommandFailure(result)),
+        });
+      }
+      return null;
+    }
+    toastManager.add({
+      type: "success",
+      title: gt`Started in a new worktree`,
+      description: title,
+      actionProps: {
+        children: gt`Open thread`,
+        onClick: () =>
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: { environmentId, threadId },
+          }),
+      },
+    });
+    return { threadId, draftId: null };
+  };
+
   const sections = deriveMyWorkSections({
     config,
     sprint: sprintFile,
@@ -244,6 +361,7 @@ function MyWorkCard(props: {
     lastLookedAt,
     threadRef: props.threadRef,
     launch,
+    launchAndSend,
     refreshKey,
   };
   const sprintEnd = formatSprintEnd(sprintFile?.sprint.endDate);
@@ -736,21 +854,26 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
     (state) => state.reviewThreadsByUrl[reviewThreadKey("swarm", pr.url)] ?? null,
   );
   const remembered = { review: reviewThread, swarm: swarmThread };
+  const [starting, setStarting] = useState<ReviewKind | null>(null);
   const start = async (kind: ReviewKind) => {
+    if (starting !== null) return;
     const template =
       kind === "review" ? context.config.prompts.review : context.config.prompts.swarm;
-    const opened = await context.launch(fillPrompt(template, { number: pr.number }));
-    if (opened === null) return;
+    setStarting(kind);
+    const started = await context
+      .launchAndSend(fillPrompt(template, { number: pr.number }))
+      .finally(() => setStarting(null));
+    if (started === null) return;
     useMyWorkStore.getState().rememberReviewThread(pr.url, {
       environmentId: context.environmentId,
-      threadId: opened.threadId,
-      draftId: opened.draftId,
+      threadId: started.threadId,
+      draftId: started.draftId ?? "",
       kind,
       startedAt: new Date().toISOString(),
     });
   };
   const openReview = (thread: MyWorkReviewThread, status: ReviewStatus) => {
-    if (status === "drafted") {
+    if (status === "drafted" && thread.draftId !== "") {
       void navigate({ to: "/draft/$draftId", params: { draftId: thread.draftId } });
       return;
     }
@@ -823,13 +946,17 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
       actions={
         context.project !== null ? (
           <>
-            <ActionButton primary={remembered.review === null} onClick={() => void start("review")}>
+            <ActionButton
+              primary={remembered.review === null}
+              disabled={starting !== null}
+              onClick={() => void start("review")}
+            >
               <PlayIcon className="size-2.5" aria-hidden />
-              {gt`Review`}
+              {starting === "review" ? gt`Starting…` : gt`Review`}
             </ActionButton>
-            <ActionButton onClick={() => void start("swarm")}>
+            <ActionButton disabled={starting !== null} onClick={() => void start("swarm")}>
               <UsersIcon className="size-2.5" aria-hidden />
-              {gt`Gemini swarm`}
+              {starting === "swarm" ? gt`Starting…` : gt`Gemini swarm`}
             </ActionButton>
           </>
         ) : null
@@ -917,6 +1044,8 @@ function useReviewStatus(remembered: MyWorkReviewThread | null): ReviewStatus {
         }
       : null,
   );
-  if (shell === null || shell.latestRun === null) return "drafted";
+  if (shell === null || shell.latestRun === null) {
+    return remembered !== null && remembered.draftId === "" ? "running" : "drafted";
+  }
   return shell.latestRun.completedAt === null ? "running" : "done";
 }

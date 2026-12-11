@@ -367,3 +367,9 @@ export function resultBelongsToRun(result: ReviewResult | null, startedAt: strin
 export function reviewResultPath(template: string, number: number, kind: ReviewKind): string {
   return fillPrompt(template, { number, kind });
 }
+
+/** The first line of a prompt, short enough for a thread title. */
+export function promptTitle(prompt: string): string {
+  const line = prompt.trim().split("\n", 1)[0]?.trim() ?? "";
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
