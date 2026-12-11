@@ -175,8 +175,14 @@ describe("text helpers", () => {
       summarizeMessageText(
         "## Done\n\n- **Dark** mode, see [the PR](https://x.dev)\n```ts\ncode\n```",
       ),
-      "headings, bullets, emphasis, links and code are dropped",
-    ).toBe("Done Dark mode, see the PR");
+      "a heading becomes a label; bullets, emphasis, links and code are dropped",
+    ).toBe("Done: Dark mode, see the PR");
+  });
+
+  it("keeps a heading that already ends in punctuation", () => {
+    expect(summarizeMessageText("### Why?\nBecause."), "no second mark is added").toBe(
+      "Why? Because.",
+    );
   });
 
   it("takes the first sentence", () => {

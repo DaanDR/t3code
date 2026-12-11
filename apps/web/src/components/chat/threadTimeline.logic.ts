@@ -204,7 +204,11 @@ export function summarizeMessageText(text: string, maxLength = 160): string {
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "")
+    // A heading reads as a label for what follows it.
+    .replace(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/gm, (_, heading: string) =>
+      /[.:!?]$/.test(heading) ? heading : `${heading}:`,
+    )
+    .replace(/^\s{0,3}(>|[-*+]|\d+\.)\s+/gm, "")
     .replace(/[*_`~]+/g, "")
     .replace(/\|/g, " ")
     .replace(/\s+/g, " ")
