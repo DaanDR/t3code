@@ -3,6 +3,7 @@ import { resolvePromptLinkModelSelection } from "@t3tools/client-runtime/prompt-
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
+  AuthFilesystemWriteScope,
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   type ProjectId,
@@ -15,7 +16,6 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { ChevronRightIcon, PlayIcon, RefreshCwIcon, UsersIcon } from "lucide-react";
@@ -33,7 +33,8 @@ import { readEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/e
 import { projectEnvironment } from "../../state/projects";
 import { pullRequestEnvironment } from "../../state/pullRequests";
 import { useEnvironmentQuery } from "../../state/query";
-import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+import { environmentServerConfigsAtom } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -373,25 +374,25 @@ function MyWorkCard(props: {
     setRefreshKey((key) => key + 1);
   };
 
-  const canRunTasks = useAtomValue(
-    serverEnvironment.runScheduledTaskNow.permissionAtom(environmentId),
-  );
-  const runTaskNow = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
-    label: "my work sprint sync",
-  });
-  const syncTaskId = config.sprintSyncTaskId;
-  const canSync = syncTaskId !== undefined && canRunTasks;
+  const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
+  const writeFile = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
+  const syncRequest = config.sprintSyncRequest;
+  const canSync = syncRequest !== undefined && canWriteFiles;
   const [sync, setSync] = useState<{ baseline: string | null; startedAtMs: number } | null>(null);
   const generatedAt = sprintFile?.generatedAt ?? null;
   const syncing = sync !== null && !sprintSyncLanded(sync.baseline, generatedAt);
   const syncSprint = async () => {
-    if (syncTaskId === undefined || syncing) return;
+    if (syncRequest === undefined || syncing) return;
     authoredQuery.refresh();
     reviewingQuery.refresh();
     teamQuery.refresh();
     setRefreshKey((key) => key + 1);
     setSync({ baseline: generatedAt, startedAtMs: Date.now() });
-    const result = await runTaskNow({ environmentId, input: { id: syncTaskId } });
+    // The sync job watches this file, so touching it is the whole request.
+    const result = await writeFile({
+      environmentId,
+      input: { ...syncRequest, contents: `${new Date().toISOString()}\n` },
+    });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       setSync(null);
       toastManager.add({
@@ -411,7 +412,7 @@ function MyWorkCard(props: {
         toastManager.add({
           type: "warning",
           title: gt`The sprint sync is taking long`,
-          description: gt`Check its thread in the automations; the connector may need a new sign-in.`,
+          description: gt`Check ~/.t3-frontend/sprint-sync.log; the Jira sign-in may have expired.`,
         });
       },
       Math.max(0, sync.startedAtMs + SPRINT_SYNC_TIMEOUT_MS - Date.now()),
@@ -453,7 +454,7 @@ function MyWorkCard(props: {
       ) : null}
       {stale ? (
         <div className="px-1.5 text-2xs text-warning-foreground">
-          {gt`The sprint sync has not run lately. Its connector may need a new sign-in.`}
+          {gt`The sprint sync has not run lately. Check ~/.t3-frontend/sprint-sync.log.`}
         </div>
       ) : null}
       {project === null ? (
