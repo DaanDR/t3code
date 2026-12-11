@@ -250,9 +250,7 @@ export function ThreadDetailsTimeline(props: {
             <Toggle value="timeline">
               <T>Turns</T>
             </Toggle>
-            <Toggle value="shots">
-              {gt`Shots ${{ count: shots.length }}`}
-            </Toggle>
+            <Toggle value="shots">{gt`Shots ${{ count: shots.length }}`}</Toggle>
           </ToggleGroup>
         ) : null
       }
@@ -672,17 +670,17 @@ function ShotCompareDialog(props: {
                 <span className="text-muted-foreground">{props.after.title}</span>
               </span>
             </div>
-            <div className="relative overflow-hidden rounded-lg border border-border bg-muted">
+            <div className="relative mx-auto w-fit overflow-hidden rounded-lg border border-border bg-muted">
               <img
                 src={props.after.src ?? undefined}
                 alt={props.after.title || gt`After`}
-                className="block w-full select-none"
+                className="block max-h-[70vh] w-auto max-w-full select-none"
                 draggable={false}
               />
               <img
                 src={props.before.src ?? undefined}
                 alt={props.before.title || gt`Before`}
-                className="absolute inset-0 size-full object-cover object-top select-none"
+                className="absolute inset-0 size-full object-contain select-none"
                 style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}
                 draggable={false}
               />
