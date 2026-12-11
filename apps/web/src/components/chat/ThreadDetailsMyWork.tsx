@@ -887,13 +887,14 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
     [remembered.review, remembered.swarm]
       .filter((thread): thread is MyWorkReviewThread => thread !== null)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
+  const latestStatus = useReviewStatus(latest);
   const author = pr.authorName ?? pr.authorLogin;
   const ticket = row.tickets[0];
   return (
     <RowFrame
       tone="info"
       isNew={isNewSince(pr.updatedAt, context.lastLookedAt)}
-      onOpen={(event) => (latest ? openReview(latest, "running") : openPrLink(event, pr.url))}
+      onOpen={(event) => (latest ? openReview(latest, latestStatus) : openPrLink(event, pr.url))}
       title={pr.title}
       meta={
         <>
