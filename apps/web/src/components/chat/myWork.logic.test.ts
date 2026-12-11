@@ -205,6 +205,100 @@ describe("deriveMyWorkSections", () => {
   });
 });
 
+describe("team pull requests to review", () => {
+  const sprintTickets = sprint([
+    ticket({
+      key: "ABC-20",
+      status: "In Progress",
+      statusCategory: "indeterminate",
+      assignee: alice,
+    }),
+    ticket({
+      key: "ABC-21",
+      status: "In Progress",
+      statusCategory: "indeterminate",
+      assignee: alice,
+    }),
+  ]);
+  const teammate = { authorLogin: "alice", authorName: "Alice Example" };
+
+  it("lists teammates' unapproved pull requests for sprint tickets, requested reviews first", () => {
+    const sections = deriveMyWorkSections({
+      config,
+      sprint: sprintTickets,
+      authored: [],
+      reviewing: [],
+      viewerLogin: "me",
+      team: [
+        pr({
+          number: 20,
+          ...teammate,
+          title: "feat: [ABC-20] thing",
+          updatedAt: "2026-01-09T10:00:00.000Z",
+        }),
+        pr({
+          number: 21,
+          ...teammate,
+          headBranch: "feature/abc-21-other",
+          updatedAt: "2026-01-10T11:00:00.000Z",
+        }),
+        pr({
+          number: 22,
+          ...teammate,
+          viewerReviewRequested: true,
+          updatedAt: "2026-01-01T10:00:00.000Z",
+        }),
+      ],
+    });
+    expect(
+      sections.toReview.map((row) =>
+        row.kind === "review"
+          ? [row.pr.number, row.requested, row.tickets.map((t) => t.key)]
+          : null,
+      ),
+    ).toEqual([
+      [22, true, []],
+      [21, false, ["ABC-21"]],
+      [20, false, ["ABC-20"]],
+    ]);
+  });
+
+  it("leaves out approved, draft, off-sprint and own pull requests", () => {
+    const sections = deriveMyWorkSections({
+      config,
+      sprint: sprintTickets,
+      authored: [pr({ number: 34, title: "[ABC-20] mine too" })],
+      reviewing: [],
+      viewerLogin: "Me",
+      team: [
+        pr({ number: 30, ...teammate, title: "[ABC-20] done", reviewDecision: "approved" }),
+        pr({ number: 31, ...teammate, title: "[ABC-20] wip", isDraft: true }),
+        pr({ number: 32, ...teammate, title: "[ABC-99] other team" }),
+        pr({ number: 33, authorLogin: "me", title: "[ABC-21] by me, listed by the host only" }),
+        pr({ number: 34, title: "[ABC-20] mine too" }),
+      ],
+    });
+    expect(sections.toReview).toEqual([]);
+  });
+
+  it("lists a pull request once when it is both requested and team work", () => {
+    const shared = pr({
+      number: 40,
+      ...teammate,
+      title: "[ABC-20] x",
+      viewerReviewRequested: true,
+    });
+    const sections = deriveMyWorkSections({
+      config,
+      sprint: sprintTickets,
+      authored: [],
+      reviewing: [shared],
+      team: [shared],
+    });
+    expect(sections.toReview).toHaveLength(1);
+  });
+});
+
 describe("drafts", () => {
   it("never puts a draft under needs you, and keeps its problem on the waiting row", () => {
     const sections = deriveMyWorkSections({

@@ -61,6 +61,7 @@ import { useMyWorkStore, type MyWorkReviewThread } from "./myWorkStore";
 const WAITING_VISIBLE = 2;
 const SPRINT_REFRESH_MS = 5 * 60_000;
 const SPRINT_SYNC_POLL_MS = 4_000;
+const TEAM_PULL_REQUEST_LIMIT = 100;
 
 function toMyWorkPullRequest(entry: PullRequestListEntry): MyWorkPullRequest {
   return {
@@ -149,6 +150,21 @@ function MyWorkCard(props: {
         })
       : null,
   );
+  const teamQuery = useEnvironmentQuery(
+    project
+      ? pullRequestEnvironment.list({
+          environmentId,
+          input: {
+            state: "open",
+            involvement: "all",
+            projectId: project.id,
+            limit: TEAM_PULL_REQUEST_LIMIT,
+          },
+        })
+      : null,
+  );
+  const viewerLogin =
+    Object.values(teamQuery.data?.viewers ?? authoredQuery.data?.viewers ?? {})[0] ?? null;
   const refreshSprint = sprintQuery.refresh;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-reads the sprint file an outside job rewrites, since a file read only refreshes on mount
   useEffect(() => {
@@ -208,6 +224,8 @@ function MyWorkCard(props: {
     sprint: sprintFile,
     authored: (authoredQuery.data?.entries ?? []).map(toMyWorkPullRequest),
     reviewing: (reviewingQuery.data?.entries ?? []).map(toMyWorkPullRequest),
+    team: (teamQuery.data?.entries ?? []).map(toMyWorkPullRequest),
+    viewerLogin,
   });
   const stale = isSprintStale(sprintFile, nowMs, config.staleAfterMinutes);
   const context: CardContext = {
@@ -224,6 +242,7 @@ function MyWorkCard(props: {
     sprintQuery.refresh();
     authoredQuery.refresh();
     reviewingQuery.refresh();
+    teamQuery.refresh();
   };
 
   const canRunTasks = useAtomValue(
@@ -241,6 +260,7 @@ function MyWorkCard(props: {
     if (syncTaskId === undefined || syncing) return;
     authoredQuery.refresh();
     reviewingQuery.refresh();
+    teamQuery.refresh();
     setSync({ baseline: generatedAt, startedAtMs: Date.now() });
     const result = await runTaskNow({ environmentId, input: { id: syncTaskId } });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -398,7 +418,7 @@ function rowKey(row: MyWorkRow): string {
 function Row(props: { row: MyWorkRow; context: CardContext }) {
   const { row } = props;
   if (row.kind === "ticket") return <TicketRow row={row} context={props.context} />;
-  if (row.kind === "review") return <ReviewRow pr={row.pr} context={props.context} />;
+  if (row.kind === "review") return <ReviewRow row={row} context={props.context} />;
   return <PullRequestRow row={row} context={props.context} />;
 }
 
@@ -690,8 +710,9 @@ function PullRequestRow(props: {
 
 const ChainLink = () => <span className="opacity-50">→</span>;
 
-function ReviewRow(props: { pr: MyWorkPullRequest; context: CardContext }) {
-  const { pr, context } = props;
+function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context: CardContext }) {
+  const { row, context } = props;
+  const { pr } = row;
   const gt = useGT();
   const navigate = useNavigate();
   const openPrLink = useOpenPrLink(context.threadRef);
@@ -730,6 +751,7 @@ function ReviewRow(props: { pr: MyWorkPullRequest; context: CardContext }) {
           ? gt`review drafted`
           : null;
   const author = pr.authorName ?? pr.authorLogin;
+  const ticket = row.tickets[0];
   return (
     <RowFrame
       tone="info"
@@ -738,6 +760,12 @@ function ReviewRow(props: { pr: MyWorkPullRequest; context: CardContext }) {
       title={pr.title}
       meta={
         <>
+          {ticket ? (
+            <>
+              <span>{ticket.key}</span>
+              <ChainLink />
+            </>
+          ) : null}
           <span>#{pr.number}</span>
           {author ? (
             <>
@@ -756,6 +784,12 @@ function ReviewRow(props: { pr: MyWorkPullRequest; context: CardContext }) {
             <>
               <Dot />
               <span className="rounded bg-muted px-1">{statusLabel}</span>
+            </>
+          ) : null}
+          {row.requested ? (
+            <>
+              <Dot />
+              <span className="text-info-foreground">{gt`requested`}</span>
             </>
           ) : null}
         </>

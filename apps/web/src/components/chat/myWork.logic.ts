@@ -92,7 +92,12 @@ export type MyWorkRow =
       readonly reason: NeedsYouReason | null;
       readonly state: WaitingState;
     }
-  | { readonly kind: "review"; readonly pr: MyWorkPullRequest }
+  | {
+      readonly kind: "review";
+      readonly pr: MyWorkPullRequest;
+      readonly tickets: ReadonlyArray<SprintTicket>;
+      readonly requested: boolean;
+    }
   | {
       readonly kind: "ticket";
       readonly ticket: SprintTicket;
@@ -145,6 +150,10 @@ export function deriveMyWorkSections(input: {
   readonly sprint: SprintFile | null;
   readonly authored: ReadonlyArray<MyWorkPullRequest>;
   readonly reviewing: ReadonlyArray<MyWorkPullRequest>;
+  /** Every open pull request of the project, for teammates' work on sprint tickets. */
+  readonly team?: ReadonlyArray<MyWorkPullRequest>;
+  /** The signed-in login on the host, so the viewer's own pull requests never count as team work. */
+  readonly viewerLogin?: string | null;
 }): MyWorkSections {
   const tickets = input.sprint?.tickets ?? [];
   const ticketByKey = new Map(tickets.map((ticket) => [ticket.key.toUpperCase(), ticket]));
@@ -152,10 +161,12 @@ export function deriveMyWorkSections(input: {
   const isMine = (ticket: SprintTicket) =>
     ticket.assignee?.accountId === input.config.jiraAccountId;
 
-  const prRows = [...input.authored].sort(newestFirst).map((pr) => {
-    const chain = ticketKeysIn(`${pr.title} ${pr.headBranch}`, input.config.ticketPattern)
+  const chainOf = (pr: MyWorkPullRequest) =>
+    ticketKeysIn(`${pr.title} ${pr.headBranch}`, input.config.ticketPattern)
       .map((key) => ticketByKey.get(key))
       .filter((ticket): ticket is SprintTicket => ticket !== undefined);
+  const prRows = [...input.authored].sort(newestFirst).map((pr) => {
+    const chain = chainOf(pr);
     for (const ticket of chain) attached.add(ticket.key.toUpperCase());
     return {
       kind: "pull-request" as const,
@@ -167,10 +178,26 @@ export function deriveMyWorkSections(input: {
   });
 
   const authoredUrls = new Set(input.authored.map((pr) => pr.url));
-  const toReview: MyWorkRow[] = [...input.reviewing]
-    .filter((pr) => pr.viewerReviewRequested && !pr.isDraft && !authoredUrls.has(pr.url))
-    .sort(newestFirst)
-    .map((pr) => ({ kind: "review", pr }));
+  const viewerLogin = input.viewerLogin?.toLowerCase() ?? null;
+  const reviewCandidates = new Map<string, MyWorkPullRequest>();
+  for (const pr of [...input.reviewing, ...(input.team ?? [])]) {
+    if (!reviewCandidates.has(pr.url)) reviewCandidates.set(pr.url, pr);
+  }
+  const toReview: MyWorkRow[] = [...reviewCandidates.values()]
+    .filter(
+      (pr) =>
+        !pr.isDraft &&
+        !authoredUrls.has(pr.url) &&
+        (viewerLogin === null || pr.authorLogin?.toLowerCase() !== viewerLogin),
+    )
+    .map((pr) => ({ pr, tickets: chainOf(pr), requested: pr.viewerReviewRequested }))
+    .filter(
+      (candidate) =>
+        candidate.requested ||
+        (candidate.pr.reviewDecision !== "approved" && candidate.tickets.length > 0),
+    )
+    .sort((a, b) => Number(b.requested) - Number(a.requested) || newestFirst(a.pr, b.pr))
+    .map((candidate) => ({ kind: "review", ...candidate }));
 
   const needsYouTickets: SprintTicket[] = [];
   const free: SprintTicket[] = [];
