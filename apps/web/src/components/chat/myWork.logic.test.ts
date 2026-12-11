@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   deriveMyWorkSections,
+  sprintSyncLanded,
   fillPrompt,
   formatAge,
   initials,
@@ -271,5 +272,23 @@ describe("helpers", () => {
     expect(fillPrompt("start {key}, PR {number} {other}", { key: "ABC-1", number: 4 })).toBe(
       "start ABC-1, PR 4 {other}",
     );
+  });
+});
+
+describe("sprintSyncLanded", () => {
+  it("waits while the file still carries the stamp from before the sync", () => {
+    expect(sprintSyncLanded("2026-01-01T10:00:00Z", "2026-01-01T10:00:00Z")).toBe(false);
+  });
+
+  it("lands once the stamp changes", () => {
+    expect(sprintSyncLanded("2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z")).toBe(true);
+  });
+
+  it("lands when the first sprint file appears", () => {
+    expect(sprintSyncLanded(null, "2026-01-01T11:00:00Z")).toBe(true);
+  });
+
+  it("keeps waiting while there is no file at all", () => {
+    expect(sprintSyncLanded(null, null)).toBe(false);
   });
 });
