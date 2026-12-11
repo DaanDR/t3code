@@ -1,6 +1,5 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { ScheduledTaskId } from "@t3tools/contracts";
 
 // Everything specific to one person's tracker and repository comes from this local file.
 export const MY_WORK_CONFIG_PATH = "~/.t3-frontend/my-work.json";
@@ -8,7 +7,10 @@ export const MY_WORK_CONFIG_PATH = "~/.t3-frontend/my-work.json";
 const MyWorkConfigSchema = Schema.Struct({
   sprintFile: Schema.NonEmptyString,
   staleAfterMinutes: Schema.Number,
-  sprintSyncTaskId: Schema.optional(ScheduledTaskId),
+  /** A file an outside sync job watches; writing it asks for a fresh sprint list. */
+  sprintSyncRequest: Schema.optional(
+    Schema.Struct({ cwd: Schema.NonEmptyString, relativePath: Schema.NonEmptyString }),
+  ),
   reviewResultFile: Schema.optional(Schema.NonEmptyString),
   jiraAccountId: Schema.NonEmptyString,
   ticketPattern: Schema.NonEmptyString,

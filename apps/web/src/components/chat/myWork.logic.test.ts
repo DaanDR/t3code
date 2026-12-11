@@ -392,6 +392,14 @@ describe("parsing", () => {
       },
     };
     expect(parseMyWorkConfig(JSON.stringify(valid))?.workspaceRoot).toBe("/work/repo");
+    const request = { cwd: "/home/me/.sync", relativePath: "request" };
+    expect(
+      parseMyWorkConfig(JSON.stringify({ ...valid, sprintSyncRequest: request }))
+        ?.sprintSyncRequest,
+    ).toEqual(request);
+    expect(
+      parseMyWorkConfig(JSON.stringify({ ...valid, sprintSyncRequest: { cwd: "/x" } })),
+    ).toBeNull();
     expect(parseMyWorkConfig(JSON.stringify({ ...valid, prompts: {} }))).toBeNull();
     expect(parseMyWorkConfig("not json")).toBeNull();
   });
