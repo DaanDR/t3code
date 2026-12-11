@@ -205,6 +205,34 @@ describe("deriveMyWorkSections", () => {
   });
 });
 
+describe("drafts", () => {
+  it("never puts a draft under needs you, and keeps its problem on the waiting row", () => {
+    const sections = deriveMyWorkSections({
+      config,
+      sprint: null,
+      authored: [
+        pr({ number: 50, isDraft: true, mergeability: "conflicting" }),
+        pr({ number: 51, isDraft: true, checksState: "failing" }),
+        pr({ number: 52, mergeability: "conflicting" }),
+      ],
+      reviewing: [],
+    });
+    expect(sections.needsYou.map((row) => row.kind === "pull-request" && row.pr.number)).toEqual([
+      52,
+    ]);
+    expect(
+      sections.waiting.map((row) =>
+        row.kind === "pull-request" ? [row.pr.number, row.state, row.reason] : null,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        [50, "draft", "conflicting"],
+        [51, "draft", "checks-failing"],
+      ]),
+    );
+  });
+});
+
 describe("parsing", () => {
   it("reads a complete config and rejects a broken one", () => {
     const valid = {

@@ -625,9 +625,11 @@ function PullRequestRow(props: {
   const stateLabel =
     row.state === "draft" ? gt`draft` : row.state === "approved" ? gt`approved` : gt`in review`;
   const ticket = row.tickets[0];
+  // A draft is still being worked on, so its problem is noted, not raised.
+  const raised = row.reason !== null && !pr.isDraft;
   return (
     <RowFrame
-      tone={row.reason ? "destructive" : "muted"}
+      tone={raised ? "destructive" : "muted"}
       isNew={isNewSince(pr.updatedAt, context.lastLookedAt)}
       onOpen={(event) => {
         if (thread) void openThread();
@@ -654,7 +656,11 @@ function PullRequestRow(props: {
           {reasonLabel ? (
             <>
               <Dot />
-              <span className="text-destructive-foreground">{reasonLabel}</span>
+              <span
+                className={raised ? "text-destructive-foreground" : "text-warning-foreground/80"}
+              >
+                {reasonLabel}
+              </span>
             </>
           ) : null}
           <Dot />
@@ -664,7 +670,11 @@ function PullRequestRow(props: {
       actions={
         <>
           {row.reason && context.project !== null ? (
-            <ActionButton primary disabled={handoffs.handoff !== null} onClick={() => void fix()}>
+            <ActionButton
+              primary={raised}
+              disabled={handoffs.handoff !== null}
+              onClick={() => void fix()}
+            >
               <PlayIcon className="size-2.5" aria-hidden />
               {gt`Fix with agent`}
             </ActionButton>

@@ -208,14 +208,14 @@ export function deriveMyWorkSections(input: {
 
   return {
     needsYou: [
-      ...prRows.filter((row) => row.reason !== null),
+      ...prRows.filter((row) => row.reason !== null && !row.pr.isDraft),
       ...needsYouTickets.sort(byRank).map(ticketRow),
     ],
     toReview,
     toPickUp: free.sort(byRank).map(ticketRow),
     assignedToOthers: others.sort(byRank).map(ticketRow),
     waiting: [
-      ...prRows.filter((row) => row.reason === null),
+      ...prRows.filter((row) => row.reason === null || row.pr.isDraft),
       ...waitingTickets.sort(byRank).map(ticketRow),
     ],
     hiddenCount,
