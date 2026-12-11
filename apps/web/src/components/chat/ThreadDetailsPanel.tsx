@@ -31,7 +31,6 @@ import {
   type ThreadDetailsUsageInput,
 } from "./ThreadDetailsUsage";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
-import { ThreadDetailsTimeline } from "./ThreadDetailsTimeline";
 import { ThreadDetailsMyWork } from "./ThreadDetailsMyWork";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
@@ -207,15 +206,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           repositories: offersGit && density !== "essential" && visible.repositories,
         };
         const blocks: Record<ThreadDetailsBlockId, ReactNode> = {
-          timeline:
-            density === "full" && !props.draftId && visible.timeline ? (
-              <ThreadDetailsTimeline
-                environmentId={props.environmentId}
-                threadId={props.threadId}
-                workspaceRoot={props.gitCwd}
-                onComposerFocusRequest={props.onComposerFocusRequest}
-              />
-            ) : null,
           myWork:
             density === "full" && visible.myWork ? (
               <ThreadDetailsMyWork threadRef={activeThreadRef} />

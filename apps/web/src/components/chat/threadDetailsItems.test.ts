@@ -62,7 +62,6 @@ describe("thread details items", () => {
       "usage",
       "context",
       "machineLoad",
-      "timeline",
       "myWork",
       "environment",
       "openIn",
