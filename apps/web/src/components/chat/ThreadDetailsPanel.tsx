@@ -238,6 +238,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 environmentId={props.environmentId}
                 threadId={props.threadId}
                 workspaceRoot={props.gitCwd}
+                onComposerFocusRequest={props.onComposerFocusRequest}
               />
             ) : null,
           environment: show.environment ? (
