@@ -11,6 +11,7 @@ import {
   parseMyWorkConfig,
   parseReviewResult,
   parseSprintFile,
+  promptTitle,
   resultBelongsToRun,
   reviewResultPath,
   ticketKeysIn,
@@ -364,6 +365,13 @@ describe("review results", () => {
 
   it("fills the result path per pull request and kind", () => {
     expect(reviewResultPath("~/out/{number}-{kind}.json", 12, "swarm")).toBe("~/out/12-swarm.json");
+  });
+});
+
+describe("promptTitle", () => {
+  it("takes the first line and keeps it short", () => {
+    expect(promptTitle("  /review 12\n\nDraft only.")).toBe("/review 12");
+    expect(promptTitle("x".repeat(100))).toHaveLength(80);
   });
 });
 
