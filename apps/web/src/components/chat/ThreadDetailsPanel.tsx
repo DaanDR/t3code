@@ -27,6 +27,7 @@ import {
   type ThreadDetailsUsageInput,
 } from "./ThreadDetailsUsage";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
+import { ThreadDetailsTimeline } from "./ThreadDetailsTimeline";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
 import {
@@ -231,6 +232,13 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           showGitControls: props.offersWorkspaceModes,
         } satisfies ComponentProps<typeof BranchToolbar>;
         const blocks: Record<ThreadDetailsBlockId, ReactNode> = {
+          timeline:
+            density === "full" && !props.draftId && visible.timeline ? (
+              <ThreadDetailsTimeline
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+              />
+            ) : null,
           environment: show.environment ? (
             <BranchToolbar
               {...runContextProps}
