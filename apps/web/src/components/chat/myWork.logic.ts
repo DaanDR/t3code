@@ -9,6 +9,7 @@ const MyWorkConfigSchema = Schema.Struct({
   sprintFile: Schema.NonEmptyString,
   staleAfterMinutes: Schema.Number,
   sprintSyncTaskId: Schema.optional(ScheduledTaskId),
+  reviewResultFile: Schema.optional(Schema.NonEmptyString),
   jiraAccountId: Schema.NonEmptyString,
   ticketPattern: Schema.NonEmptyString,
   workspaceRoot: Schema.NonEmptyString,
@@ -322,4 +323,47 @@ export const SPRINT_SYNC_TIMEOUT_MS = 4 * 60_000;
 /** A manual sync has landed once the file carries a different stamp than before it started. */
 export function sprintSyncLanded(baseline: string | null, current: string | null): boolean {
   return current !== null && current !== baseline;
+}
+
+export type ReviewKind = "review" | "swarm";
+
+export interface ReviewResult {
+  readonly findings: number;
+  readonly finishedAt: string | null;
+}
+
+/** Written by the review thread itself, so anything malformed reads as no result yet. */
+export function parseReviewResult(text: string): ReviewResult | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (value === null || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const findings =
+    typeof record.findings === "number"
+      ? record.findings
+      : typeof record.findings === "string"
+        ? Number(record.findings)
+        : Number.NaN;
+  if (!Number.isInteger(findings) || findings < 0) return null;
+  const finishedAt =
+    typeof record.finishedAt === "string" && Number.isFinite(Date.parse(record.finishedAt))
+      ? record.finishedAt
+      : null;
+  return { findings, finishedAt };
+}
+
+/** A result file left by an earlier review of the same pull request does not count. */
+export function resultBelongsToRun(result: ReviewResult | null, startedAt: string): boolean {
+  if (result === null) return false;
+  if (result.finishedAt === null) return true;
+  const started = Date.parse(startedAt);
+  return !Number.isFinite(started) || Date.parse(result.finishedAt) >= started - 60_000;
+}
+
+export function reviewResultPath(template: string, number: number, kind: ReviewKind): string {
+  return fillPrompt(template, { number, kind });
 }

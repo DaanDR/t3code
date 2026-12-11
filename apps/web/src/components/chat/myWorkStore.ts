@@ -11,8 +11,14 @@ export interface MyWorkReviewThread {
   readonly startedAt: string;
 }
 
+/** One review and one swarm thread can run for the same pull request. */
+export function reviewThreadKey(kind: MyWorkReviewThread["kind"], url: string): string {
+  return `${kind}:${url}`;
+}
+
 interface MyWorkStoreState {
   lastLookedAt: string | null;
+  /** Keyed by `reviewThreadKey`. */
   reviewThreadsByUrl: Record<string, MyWorkReviewThread>;
   markLooked: (at: string) => void;
   rememberReviewThread: (url: string, thread: MyWorkReviewThread) => void;
@@ -28,7 +34,10 @@ export const useMyWorkStore = create<MyWorkStoreState>()(
       markLooked: (at) => set({ lastLookedAt: at }),
       rememberReviewThread: (url, thread) =>
         set((state) => {
-          const entries = Object.entries({ ...state.reviewThreadsByUrl, [url]: thread })
+          const entries = Object.entries({
+            ...state.reviewThreadsByUrl,
+            [reviewThreadKey(thread.kind, url)]: thread,
+          })
             .sort(([, a], [, b]) => b.startedAt.localeCompare(a.startedAt))
             .slice(0, MAX_REVIEW_THREADS);
           return { reviewThreadsByUrl: Object.fromEntries(entries) };
@@ -43,7 +52,21 @@ export const useMyWorkStore = create<MyWorkStoreState>()(
           return createMemoryStorage();
         }
       }),
-      version: 1,
+      version: 2,
+      migrate: (persisted, version) => {
+        const state = (persisted ?? {}) as Partial<MyWorkStoreState>;
+        if (version >= 2) return state as MyWorkStoreState;
+        const byUrl = state.reviewThreadsByUrl ?? {};
+        return {
+          ...state,
+          reviewThreadsByUrl: Object.fromEntries(
+            Object.entries(byUrl).map(([url, thread]) => [
+              reviewThreadKey(thread.kind, url),
+              thread,
+            ]),
+          ),
+        } as MyWorkStoreState;
+      },
       partialize: (state) => ({
         lastLookedAt: state.lastLookedAt,
         reviewThreadsByUrl: state.reviewThreadsByUrl,

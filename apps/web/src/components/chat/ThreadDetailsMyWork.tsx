@@ -17,7 +17,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { ChevronRightIcon, PlayIcon, RefreshCwIcon, UsersIcon } from "lucide-react";
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, type MouseEvent, type ReactNode } from "react";
 
 import { useOpenLink } from "../../browser/useOpenLink";
 import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
@@ -48,19 +48,24 @@ import {
   isSprintStale,
   MY_WORK_CONFIG_PATH,
   parseMyWorkConfig,
+  parseReviewResult,
   parseSprintFile,
+  resultBelongsToRun,
+  reviewResultPath,
   SPRINT_SYNC_TIMEOUT_MS,
   sprintSyncLanded,
   type MyWorkConfig,
   type MyWorkPullRequest,
   type MyWorkRow,
+  type ReviewKind,
   type SprintTicket,
 } from "./myWork.logic";
-import { useMyWorkStore, type MyWorkReviewThread } from "./myWorkStore";
+import { reviewThreadKey, useMyWorkStore, type MyWorkReviewThread } from "./myWorkStore";
 
 const WAITING_VISIBLE = 2;
 const SPRINT_REFRESH_MS = 5 * 60_000;
 const SPRINT_SYNC_POLL_MS = 4_000;
+const REVIEW_RESULT_POLL_MS = 30_000;
 const TEAM_PULL_REQUEST_LIMIT = 100;
 
 function toMyWorkPullRequest(entry: PullRequestListEntry): MyWorkPullRequest {
@@ -105,6 +110,8 @@ interface CardContext {
   readonly lastLookedAt: string | null;
   readonly threadRef: ScopedThreadRef;
   readonly launch: (prompt: string) => Promise<{ draftId: DraftId; threadId: ThreadId } | null>;
+  /** Bumped by the card's refresh, so rows re-read what they load themselves. */
+  readonly refreshKey: number;
 }
 
 function MyWorkCard(props: {
@@ -165,6 +172,7 @@ function MyWorkCard(props: {
   );
   const viewerLogin =
     Object.values(teamQuery.data?.viewers ?? authoredQuery.data?.viewers ?? {})[0] ?? null;
+  const [refreshKey, setRefreshKey] = useState(0);
   const refreshSprint = sprintQuery.refresh;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-reads the sprint file an outside job rewrites, since a file read only refreshes on mount
   useEffect(() => {
@@ -236,6 +244,7 @@ function MyWorkCard(props: {
     lastLookedAt,
     threadRef: props.threadRef,
     launch,
+    refreshKey,
   };
   const sprintEnd = formatSprintEnd(sprintFile?.sprint.endDate);
   const refreshAll = () => {
@@ -243,6 +252,7 @@ function MyWorkCard(props: {
     authoredQuery.refresh();
     reviewingQuery.refresh();
     teamQuery.refresh();
+    setRefreshKey((key) => key + 1);
   };
 
   const canRunTasks = useAtomValue(
@@ -261,6 +271,7 @@ function MyWorkCard(props: {
     authoredQuery.refresh();
     reviewingQuery.refresh();
     teamQuery.refresh();
+    setRefreshKey((key) => key + 1);
     setSync({ baseline: generatedAt, startedAtMs: Date.now() });
     const result = await runTaskNow({ environmentId, input: { id: syncTaskId } });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -710,15 +721,22 @@ function PullRequestRow(props: {
 
 const ChainLink = () => <span className="opacity-50">→</span>;
 
+const REVIEW_KINDS: ReadonlyArray<ReviewKind> = ["review", "swarm"];
+
 function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context: CardContext }) {
   const { row, context } = props;
   const { pr } = row;
   const gt = useGT();
   const navigate = useNavigate();
   const openPrLink = useOpenPrLink(context.threadRef);
-  const remembered = useMyWorkStore((state) => state.reviewThreadsByUrl[pr.url] ?? null);
-  const status = useReviewStatus(remembered);
-  const start = async (kind: MyWorkReviewThread["kind"]) => {
+  const reviewThread = useMyWorkStore(
+    (state) => state.reviewThreadsByUrl[reviewThreadKey("review", pr.url)] ?? null,
+  );
+  const swarmThread = useMyWorkStore(
+    (state) => state.reviewThreadsByUrl[reviewThreadKey("swarm", pr.url)] ?? null,
+  );
+  const remembered = { review: reviewThread, swarm: swarmThread };
+  const start = async (kind: ReviewKind) => {
     const template =
       kind === "review" ? context.config.prompts.review : context.config.prompts.swarm;
     const opened = await context.launch(fillPrompt(template, { number: pr.number }));
@@ -731,32 +749,27 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
       startedAt: new Date().toISOString(),
     });
   };
-  const openReview = () => {
-    if (remembered === null) return;
+  const openReview = (thread: MyWorkReviewThread, status: ReviewStatus) => {
     if (status === "drafted") {
-      void navigate({ to: "/draft/$draftId", params: { draftId: remembered.draftId } });
+      void navigate({ to: "/draft/$draftId", params: { draftId: thread.draftId } });
       return;
     }
     void navigate({
       to: "/$environmentId/$threadId",
-      params: { environmentId: remembered.environmentId, threadId: remembered.threadId },
+      params: { environmentId: thread.environmentId, threadId: thread.threadId },
     });
   };
-  const statusLabel =
-    status === "running"
-      ? gt`review running`
-      : status === "done"
-        ? gt`review done`
-        : status === "drafted"
-          ? gt`review drafted`
-          : null;
+  const latest =
+    [remembered.review, remembered.swarm]
+      .filter((thread): thread is MyWorkReviewThread => thread !== null)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
   const author = pr.authorName ?? pr.authorLogin;
   const ticket = row.tickets[0];
   return (
     <RowFrame
       tone="info"
       isNew={isNewSince(pr.updatedAt, context.lastLookedAt)}
-      onOpen={(event) => (remembered ? openReview() : openPrLink(event, pr.url))}
+      onOpen={(event) => (latest ? openReview(latest, "running") : openPrLink(event, pr.url))}
       title={pr.title}
       meta={
         <>
@@ -780,12 +793,6 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
           ) : null}
           <Dot />
           <span>{formatAge(pr.updatedAt, context.nowMs)}</span>
-          {statusLabel ? (
-            <>
-              <Dot />
-              <span className="rounded bg-muted px-1">{statusLabel}</span>
-            </>
-          ) : null}
           {row.requested ? (
             <>
               <Dot />
@@ -794,15 +801,29 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
           ) : null}
         </>
       }
+      extra={
+        remembered.review || remembered.swarm ? (
+          <div className="mt-1 flex flex-col gap-0.5 ps-0.5">
+            {REVIEW_KINDS.map((kind) => {
+              const thread = remembered[kind];
+              return thread ? (
+                <ReviewRunLine
+                  key={kind}
+                  kind={kind}
+                  pr={pr}
+                  thread={thread}
+                  context={context}
+                  onOpen={openReview}
+                />
+              ) : null;
+            })}
+          </div>
+        ) : null
+      }
       actions={
         context.project !== null ? (
           <>
-            {remembered ? (
-              <ActionButton primary onClick={openReview}>
-                {gt`Open review`}
-              </ActionButton>
-            ) : null}
-            <ActionButton primary={remembered === null} onClick={() => void start("review")}>
+            <ActionButton primary={remembered.review === null} onClick={() => void start("review")}>
               <PlayIcon className="size-2.5" aria-hidden />
               {gt`Review`}
             </ActionButton>
@@ -817,9 +838,77 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
   );
 }
 
-function useReviewStatus(
-  remembered: MyWorkReviewThread | null,
-): "drafted" | "running" | "done" | null {
+type ReviewStatus = "drafted" | "running" | "done";
+
+function ReviewRunLine(props: {
+  kind: ReviewKind;
+  pr: MyWorkPullRequest;
+  thread: MyWorkReviewThread;
+  context: CardContext;
+  onOpen: (thread: MyWorkReviewThread, status: ReviewStatus) => void;
+}) {
+  const { kind, pr, thread, context } = props;
+  const gt = useGT();
+  const status = useReviewStatus(thread);
+  const resultTemplate = context.config.reviewResultFile;
+  const resultQuery = useEnvironmentQuery(
+    resultTemplate
+      ? projectEnvironment.readFile({
+          environmentId: context.environmentId,
+          input: {
+            cwd: "/",
+            relativePath: reviewResultPath(resultTemplate, pr.number, kind),
+            allowMissing: true,
+          },
+        })
+      : null,
+  );
+  const refreshResult = resultQuery.refresh;
+  const rereadResult = useEffectEvent((_refreshKey: number, _status: ReviewStatus) => {
+    if (resultTemplate) refreshResult();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-reads the result file the review thread writes when the card refreshes or the run finishes
+  useEffect(() => {
+    rereadResult(context.refreshKey, status);
+  }, [context.refreshKey, status]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the result file another thread writes while that review runs
+  useEffect(() => {
+    if (!resultTemplate || status !== "running") return;
+    const timer = window.setInterval(refreshResult, REVIEW_RESULT_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [status, refreshResult, resultTemplate]);
+  const file = resultQuery.data;
+  const parsed = file && file.exists !== false ? parseReviewResult(file.contents) : null;
+  const result = resultBelongsToRun(parsed, thread.startedAt) ? parsed : null;
+  const label = kind === "review" ? gt`Review` : gt`Swarm`;
+  const state =
+    result !== null
+      ? result.findings === 1
+        ? gt`1 finding`
+        : gt`${{ count: result.findings }} findings`
+      : status === "running"
+        ? gt`running`
+        : status === "done"
+          ? gt`done`
+          : gt`drafted`;
+  const age = result?.finishedAt ?? thread.startedAt;
+  return (
+    <button
+      type="button"
+      onClick={() => props.onOpen(thread, status)}
+      className="flex items-center gap-1.5 self-start rounded px-1 text-2xs text-muted-foreground tabular-nums hover:bg-muted hover:text-foreground"
+    >
+      <span className="text-foreground/80">{label}:</span>
+      <span className={cn(result !== null && result.findings > 0 && "text-info-foreground")}>
+        {state}
+      </span>
+      <Dot />
+      <span>{formatAge(age, context.nowMs)}</span>
+    </button>
+  );
+}
+
+function useReviewStatus(remembered: MyWorkReviewThread | null): ReviewStatus {
   const shell = useThreadShell(
     remembered
       ? {
@@ -828,7 +917,6 @@ function useReviewStatus(
         }
       : null,
   );
-  if (remembered === null) return null;
   if (shell === null || shell.latestRun === null) return "drafted";
   return shell.latestRun.completedAt === null ? "running" : "done";
 }
