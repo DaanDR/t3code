@@ -9,6 +9,11 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { ChevronRightIcon, PlayIcon, RefreshCwIcon, UsersIcon } from "lucide-react";
@@ -25,6 +30,8 @@ import { readEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/e
 import { projectEnvironment } from "../../state/projects";
 import { pullRequestEnvironment } from "../../state/pullRequests";
 import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import {
   usePullRequestHandoffs,
   writeHandoffToComposer,
@@ -42,6 +49,8 @@ import {
   MY_WORK_CONFIG_PATH,
   parseMyWorkConfig,
   parseSprintFile,
+  SPRINT_SYNC_TIMEOUT_MS,
+  sprintSyncLanded,
   type MyWorkConfig,
   type MyWorkPullRequest,
   type MyWorkRow,
@@ -51,6 +60,7 @@ import { useMyWorkStore, type MyWorkReviewThread } from "./myWorkStore";
 
 const WAITING_VISIBLE = 2;
 const SPRINT_REFRESH_MS = 5 * 60_000;
+const SPRINT_SYNC_POLL_MS = 4_000;
 
 function toMyWorkPullRequest(entry: PullRequestListEntry): MyWorkPullRequest {
   return {
@@ -216,23 +226,73 @@ function MyWorkCard(props: {
     reviewingQuery.refresh();
   };
 
+  const canRunTasks = useAtomValue(
+    serverEnvironment.runScheduledTaskNow.permissionAtom(environmentId),
+  );
+  const runTaskNow = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
+    label: "my work sprint sync",
+  });
+  const syncTaskId = config.sprintSyncTaskId;
+  const canSync = syncTaskId !== undefined && canRunTasks;
+  const [sync, setSync] = useState<{ baseline: string | null; startedAtMs: number } | null>(null);
+  const generatedAt = sprintFile?.generatedAt ?? null;
+  const syncing = sync !== null && !sprintSyncLanded(sync.baseline, generatedAt);
+  const syncSprint = async () => {
+    if (syncTaskId === undefined || syncing) return;
+    authoredQuery.refresh();
+    reviewingQuery.refresh();
+    setSync({ baseline: generatedAt, startedAtMs: Date.now() });
+    const result = await runTaskNow({ environmentId, input: { id: syncTaskId } });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      setSync(null);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not start the sprint sync`,
+        description: String(squashAtomCommandFailure(result)),
+      });
+    }
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-reads the sprint file an outside agent rewrites while a manual sync runs, and gives up after a while
+  useEffect(() => {
+    if (sync === null || !syncing) return;
+    const poll = window.setInterval(refreshSprint, SPRINT_SYNC_POLL_MS);
+    const giveUp = window.setTimeout(
+      () => {
+        setSync(null);
+        toastManager.add({
+          type: "warning",
+          title: gt`The sprint sync is taking long`,
+          description: gt`Check its thread in the automations; the connector may need a new sign-in.`,
+        });
+      },
+      Math.max(0, sync.startedAtMs + SPRINT_SYNC_TIMEOUT_MS - Date.now()),
+    );
+    return () => {
+      window.clearInterval(poll);
+      window.clearTimeout(giveUp);
+    };
+  }, [sync, syncing, refreshSprint, gt]);
+
   return (
     <div data-thread-details-my-work className="flex flex-col gap-0.5 px-1 pb-1 text-xs">
       <div className="flex items-baseline justify-between gap-2 px-1.5 pt-1">
         <span className="text-2xs font-medium text-muted-foreground">{gt`My work`}</span>
         <button
           type="button"
-          onClick={refreshAll}
-          aria-label={gt`Refresh my work`}
+          onClick={canSync ? () => void syncSprint() : refreshAll}
+          disabled={syncing}
+          aria-label={canSync ? gt`Sync the sprint list now` : gt`Refresh my work`}
           className={cn(
             "flex items-center gap-1 rounded-md px-1 text-2xs tabular-nums hover:text-foreground",
             stale ? "text-warning-foreground" : "text-muted-foreground/70",
           )}
         >
-          {sprintFile
-            ? gt`sprint ${{ age: formatAge(sprintFile.generatedAt, nowMs) }} ago`
-            : gt`no sprint list`}
-          <RefreshCwIcon className="size-2.5" aria-hidden />
+          {syncing
+            ? gt`syncing sprint…`
+            : sprintFile
+              ? gt`sprint ${{ age: formatAge(sprintFile.generatedAt, nowMs) }} ago`
+              : gt`no sprint list`}
+          <RefreshCwIcon className={cn("size-2.5", syncing && "animate-spin")} aria-hidden />
         </button>
       </div>
       {sprintFile ? (

@@ -1,5 +1,6 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { ScheduledTaskId } from "@t3tools/contracts";
 
 // Everything specific to one person's tracker and repository comes from this local file.
 export const MY_WORK_CONFIG_PATH = "~/.t3-frontend/my-work.json";
@@ -7,6 +8,7 @@ export const MY_WORK_CONFIG_PATH = "~/.t3-frontend/my-work.json";
 const MyWorkConfigSchema = Schema.Struct({
   sprintFile: Schema.NonEmptyString,
   staleAfterMinutes: Schema.Number,
+  sprintSyncTaskId: Schema.optional(ScheduledTaskId),
   jiraAccountId: Schema.NonEmptyString,
   ticketPattern: Schema.NonEmptyString,
   workspaceRoot: Schema.NonEmptyString,
@@ -286,4 +288,11 @@ export function formatSprintEnd(
   const end = Date.parse(endDate);
   if (!Number.isFinite(end)) return null;
   return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }).format(end);
+}
+
+export const SPRINT_SYNC_TIMEOUT_MS = 4 * 60_000;
+
+/** A manual sync has landed once the file carries a different stamp than before it started. */
+export function sprintSyncLanded(baseline: string | null, current: string | null): boolean {
+  return current !== null && current !== baseline;
 }
