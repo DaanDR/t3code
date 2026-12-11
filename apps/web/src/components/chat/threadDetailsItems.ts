@@ -36,7 +36,6 @@ export const THREAD_DETAILS_ITEMS = [
     label: msg({ context: "thread details item: CPU, memory and disk use" })`Machine load`,
     defaultVisible: false,
   },
-  { id: "timeline", label: msg("Timeline"), defaultVisible: true },
   { id: "myWork", label: msg("My work"), defaultVisible: true },
 ] as const;
 
@@ -115,7 +114,6 @@ export const THREAD_DETAILS_BLOCKS = [
     group: null,
     label: msg({ context: "thread details item: CPU, memory and disk use" })`Machine load`,
   },
-  { id: "timeline", group: null, label: msg("Timeline") },
   { id: "myWork", group: null, label: msg("My work") },
 ] as const;
 
