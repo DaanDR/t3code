@@ -5,11 +5,21 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { turnItemOutputImages } from "@t3tools/client-runtime/work-log/item-detail";
+import { resolveViewedImageAsset } from "@t3tools/client-runtime/work-log/presentation";
+import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import * as DateTime from "effect/DateTime";
 import { T, useGT } from "gt-react";
-import { ArrowRightIcon, CheckIcon, Link2Icon, MessageCircleQuestionIcon } from "lucide-react";
-import type { MouseEvent, ReactNode } from "react";
+import {
+  ArrowRightIcon,
+  CheckIcon,
+  Columns2Icon,
+  Link2Icon,
+  MessageCircleQuestionIcon,
+} from "lucide-react";
+import { useState, type MouseEvent, type ReactNode } from "react";
+import type { AssetResource } from "@t3tools/contracts";
 
 import { useOpenLink } from "../../browser/useOpenLink";
 import { useAssetUrls } from "../../assets/assetUrls";
@@ -21,8 +31,16 @@ import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entit
 import { environmentThreadDetails } from "../../state/threads";
 import { formatShortTimestamp } from "../../timestampFormat";
 import { PULL_REQUEST_STATE_PRESENTATION } from "../pullRequest/pullRequestIcons";
+import { Button } from "../ui/button";
+import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { assetMediaActionsSource } from "./ChatMarkdownMedia";
+import { openExpandedImagePreview } from "./ExpandedImageDialog";
+import type { ExpandedImageItem } from "./ExpandedImagePreview";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import {
+  attachShotsToTurns,
+  collectTimelineShots,
   deriveTimelineTurns,
   extractTimelineLinks,
   firstSentence,
@@ -31,10 +49,13 @@ import {
   summarizeMessageText,
   type TimelineDay,
   type TimelineLink,
+  type TimelineShot,
+  type TimelineShotSourceItem,
   type TimelineSourceMessage,
 } from "./threadTimeline.logic";
 
 const MAX_IMAGES_PER_TURN = 3;
+const MAX_SHOTS_PER_TURN = 4;
 // Mirrors the run statuses the sidebar counts as working.
 const ACTIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
@@ -50,7 +71,15 @@ export interface TimelinePullRequest {
   readonly state: "open" | "closed" | "merged" | null;
 }
 
+/** A screenshot with its resolved image; `src` is null while the URL loads or when unreadable. */
+export interface TimelineShotView extends TimelineShot {
+  readonly src: string | null;
+}
+
+export type ThreadTimelineMode = "timeline" | "shots";
+
 export interface ThreadTimelineViewProps {
+  readonly mode: ThreadTimelineMode;
   readonly agentLabel: string;
   readonly lastAnswer: string | null;
   readonly next: TimelineNextStep;
@@ -59,17 +88,25 @@ export interface ThreadTimelineViewProps {
   readonly days: ReadonlyArray<TimelineDay>;
   /** Attachment id to image URL; a missing or null entry shows a placeholder. */
   readonly imageUrls: ReadonlyMap<string, string | null>;
+  /** Every screenshot, newest first. */
+  readonly shots: ReadonlyArray<TimelineShotView>;
+  /** Message id to the screenshots shown under that turn, newest first. */
+  readonly shotsByTurn: ReadonlyMap<string, ReadonlyArray<TimelineShotView>>;
   readonly nowMs: number;
   readonly formatTime: (ms: number) => string;
   readonly onOpenUrl: (url: string, event: MouseEvent) => void;
+  readonly onOpenShot: (key: string) => void;
+  readonly onShowShots: () => void;
 }
 
 /** The thread at a glance: what happened, what comes next, links, and every turn with its images. */
 export function ThreadDetailsTimeline(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly workspaceRoot: string | null;
 }) {
   const gt = useGT();
+  const [mode, setMode] = useState<ThreadTimelineMode>("timeline");
   const ref = scopeThreadRef(props.environmentId, props.threadId);
   const projection = useQuietThreadProjection(ref)?.projection ?? null;
   const shell = useQuietThreadShell(ref);
@@ -108,6 +145,71 @@ export function ThreadDetailsTimeline(props: {
     imageResources.map((resource, index) => [resource.attachmentId, resolvedUrls[index] ?? null]),
   );
 
+  const workspaceRoot = props.workspaceRoot ?? undefined;
+  const toolItems = (projection?.turnItems ?? []).filter((item) => item.type === "dynamic_tool");
+  const shotSourceItems: ReadonlyArray<TimelineShotSourceItem> = toolItems.map((item) => ({
+    id: item.id,
+    runId: item.runId,
+    status: item.status,
+    title: item.title,
+    toolName: item.toolName,
+    viewedImagePath: viewedImagePreviewPath(item.viewedImagePath) ?? null,
+    outputImageCount: turnItemOutputImages(item).length,
+    atMs: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
+  }));
+  const outputImagesByItem = new Map<string, ReadonlyArray<AssetResource>>(
+    toolItems.map((item) => [item.id, turnItemOutputImages(item)]),
+  );
+  const resolvedShots = collectTimelineShots(shotSourceItems).flatMap((shot) => {
+    if (shot.source.kind === "viewed") {
+      const asset = resolveViewedImageAsset(shot.source.path, {
+        threadId: props.threadId,
+        workspaceRoot,
+      });
+      return asset
+        ? [{ shot, resource: asset.resource as AssetResource, fragment: asset.srcFragment }]
+        : [];
+    }
+    const resource = outputImagesByItem.get(shot.source.itemId)?.[shot.source.index];
+    return resource ? [{ shot, resource: resource as AssetResource, fragment: "" }] : [];
+  });
+  const shotUrls = useAssetUrls(
+    props.environmentId,
+    resolvedShots.map(({ resource }) => resource),
+  );
+  const shots: ReadonlyArray<TimelineShotView> = resolvedShots.map(({ shot, fragment }, index) => {
+    const url = shotUrls[index];
+    return { ...shot, src: url ? url + fragment : null };
+  });
+  const shotsByTurn = attachShotsToTurns(turns, shots) as ReadonlyMap<
+    string,
+    ReadonlyArray<TimelineShotView>
+  >;
+  const fallbackShotName = gt`Screenshot`;
+  const openShot = (key: string) => {
+    const images: ExpandedImageItem[] = [];
+    let index = 0;
+    resolvedShots.forEach(({ shot, resource }, position) => {
+      const src = shots[position]?.src ?? null;
+      if (src === null) return;
+      if (shot.key === key) index = images.length;
+      const name = shot.title || fallbackShotName;
+      images.push({
+        src,
+        name,
+        actionsSource: assetMediaActionsSource({
+          environmentId: props.environmentId,
+          resource: resource as Parameters<typeof assetMediaActionsSource>[0]["resource"],
+          kind: "image",
+          name,
+          src,
+          workspaceRoot,
+        }),
+      });
+    });
+    if (images.length > 0) openExpandedImagePreview(scopedThreadKey(ref), { images, index });
+  };
+
   const lastAnswer = turns.find((turn) => turn.role === "assistant");
   const question = pending?.userInputs[0]?.questions[0];
   const approval = pending?.approvals[0];
@@ -131,8 +233,32 @@ export function ThreadDetailsTimeline(props: {
   if (turns.length === 0) return null;
 
   return (
-    <ThreadDetailsSection headingId="thread-details-timeline-heading" title={gt`Timeline`}>
+    <ThreadDetailsSection
+      headingId="thread-details-timeline-heading"
+      title={gt`Timeline`}
+      actions={
+        shots.length > 0 ? (
+          <ToggleGroup
+            aria-label={gt`Timeline view`}
+            variant="segmented"
+            value={[mode]}
+            onValueChange={(next) => {
+              const value = next[0];
+              if (value === "timeline" || value === "shots") setMode(value);
+            }}
+          >
+            <Toggle value="timeline">
+              <T>Turns</T>
+            </Toggle>
+            <Toggle value="shots">
+              {gt`Shots ${{ count: shots.length }}`}
+            </Toggle>
+          </ToggleGroup>
+        ) : null
+      }
+    >
       <ThreadTimelineView
+        mode={shots.length > 0 ? mode : "timeline"}
         agentLabel={
           shell?.runtime?.providerName ?? agentLabelFor(shell?.providerInstanceId, gt`Agent`)
         }
@@ -142,9 +268,13 @@ export function ThreadDetailsTimeline(props: {
         links={links}
         days={days}
         imageUrls={imageUrls}
+        shots={shots}
+        shotsByTurn={shotsByTurn}
         nowMs={nowMs}
         formatTime={(ms) => formatShortTimestamp(new Date(ms).toISOString(), timestampFormat)}
         onOpenUrl={(url, event) => void openLink(url, { event })}
+        onOpenShot={openShot}
+        onShowShots={() => setMode("shots")}
       />
     </ThreadDetailsSection>
   );
@@ -160,6 +290,17 @@ function agentLabelFor(providerInstanceId: string | undefined, fallback: string)
 
 export function ThreadTimelineView(props: ThreadTimelineViewProps) {
   const gt = useGT();
+  if (props.mode === "shots") {
+    return (
+      <div data-thread-details-timeline className="px-1 text-xs">
+        <TimelineShotsGrid
+          shots={props.shots}
+          formatTime={props.formatTime}
+          onOpenShot={props.onOpenShot}
+        />
+      </div>
+    );
+  }
   return (
     <div data-thread-details-timeline className="flex flex-col gap-2 px-1 text-xs">
       <div className="flex flex-col gap-1.5 rounded-xl border border-border/65 bg-muted/30 p-2.5">
@@ -291,6 +432,13 @@ export function ThreadTimelineView(props: ThreadTimelineViewProps) {
                 </span>
               ) : null}
             </TimelineRow>,
+            <TimelineShotsRow
+              key={`shots:${turn.messageId}`}
+              shots={props.shotsByTurn.get(turn.messageId) ?? []}
+              formatTime={props.formatTime}
+              onOpenShot={props.onOpenShot}
+              onShowShots={props.onShowShots}
+            />,
             turn.gapBeforeMs !== null ? (
               <li
                 key={`gap:${turn.messageId}`}
@@ -304,6 +452,259 @@ export function ThreadTimelineView(props: ThreadTimelineViewProps) {
         ])}
       </ol>
     </div>
+  );
+}
+
+function TimelineShotsRow(props: {
+  readonly shots: ReadonlyArray<TimelineShotView>;
+  readonly formatTime: (ms: number) => string;
+  readonly onOpenShot: (key: string) => void;
+  readonly onShowShots: () => void;
+}) {
+  const gt = useGT();
+  const newest = props.shots[0];
+  if (!newest) return null;
+  const hidden = props.shots.length - MAX_SHOTS_PER_TURN;
+  return (
+    <TimelineRow dot="shot">
+      <span className="font-medium text-foreground/80">
+        {props.shots.length === 1 ? gt`Shot` : gt`${{ count: props.shots.length }} shots`}
+      </span>{" "}
+      <span className="text-muted-foreground/70 tabular-nums">{props.formatTime(newest.atMs)}</span>{" "}
+      {props.shots.length === 1 && newest.title ? (
+        <span className="text-foreground/80">{newest.title}</span>
+      ) : null}
+      <span className="mt-1.5 flex flex-wrap gap-1.5">
+        {props.shots.slice(0, MAX_SHOTS_PER_TURN).map((shot) => (
+          <ShotThumbnail
+            key={shot.key}
+            shot={shot}
+            className="h-14 w-20"
+            onOpen={() => props.onOpenShot(shot.key)}
+          />
+        ))}
+        {hidden > 0 ? (
+          <button
+            type="button"
+            onClick={props.onShowShots}
+            className="flex h-14 w-12 items-center justify-center rounded-md border border-border/65 bg-muted text-2xs text-muted-foreground tabular-nums hover:text-foreground"
+          >
+            +{hidden}
+          </button>
+        ) : null}
+      </span>
+    </TimelineRow>
+  );
+}
+
+function ShotThumbnail(props: {
+  readonly shot: TimelineShotView;
+  readonly className: string;
+  readonly selected?: "before" | "after" | null;
+  readonly onOpen: () => void;
+}) {
+  const gt = useGT();
+  const label = props.shot.title || gt`Screenshot`;
+  if (props.shot.src === null) {
+    return (
+      <span
+        aria-hidden
+        className={cn("rounded-md border border-border/65 bg-muted", props.className)}
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={props.selected === undefined ? undefined : props.selected !== null}
+      onClick={props.onOpen}
+      className={cn(
+        "relative shrink-0 overflow-hidden rounded-md border bg-background",
+        props.selected ? "border-primary ring-2 ring-primary/40" : "border-border/65",
+        props.className,
+      )}
+    >
+      <img
+        src={props.shot.src}
+        alt={label}
+        loading="lazy"
+        className="size-full object-cover object-top"
+      />
+      {props.selected ? (
+        <span className="absolute start-1 top-1 rounded bg-primary px-1 text-2xs font-medium text-primary-foreground">
+          {props.selected === "before" ? gt`Before` : gt`After`}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+/** Every screenshot as a grid; pick two to compare them with a slider. */
+function TimelineShotsGrid(props: {
+  readonly shots: ReadonlyArray<TimelineShotView>;
+  readonly formatTime: (ms: number) => string;
+  readonly onOpenShot: (key: string) => void;
+}) {
+  const gt = useGT();
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<ReadonlyArray<string>>([]);
+  const [comparing, setComparing] = useState<{
+    readonly before: TimelineShotView;
+    readonly after: TimelineShotView;
+  } | null>(null);
+  const readable = props.shots.filter((shot) => shot.src !== null);
+
+  const pick = (shot: TimelineShotView) => {
+    if (picked.includes(shot.key)) {
+      setPicked(picked.filter((key) => key !== shot.key));
+      return;
+    }
+    const first = props.shots.find((candidate) => candidate.key === picked[0]);
+    if (!first) {
+      setPicked([shot.key]);
+      return;
+    }
+    // The older shot is the "before", whichever was picked first.
+    const [before, after] = first.atMs <= shot.atMs ? [first, shot] : [shot, first];
+    setComparing({ before, after });
+    setPicked([]);
+    setPicking(false);
+  };
+  const pickedRole = (shot: TimelineShotView): "before" | "after" | null => {
+    if (!picking) return null;
+    return picked[0] === shot.key ? "before" : null;
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex min-h-6 items-center justify-between gap-2 px-1 text-2xs text-muted-foreground">
+        <span>
+          {picking
+            ? picked.length === 0
+              ? gt`Pick the first shot`
+              : gt`Pick the second shot`
+            : gt`Newest first`}
+        </span>
+        {readable.length >= 2 ? (
+          <Button
+            variant="ghost-muted"
+            size="micro"
+            onClick={() => {
+              setPicking(!picking);
+              setPicked([]);
+            }}
+          >
+            <Columns2Icon className="size-3" aria-hidden />
+            {picking ? gt`Cancel` : gt`Compare`}
+          </Button>
+        ) : null}
+      </div>
+      <ul
+        aria-label={gt`Shots`}
+        className="grid max-h-[28rem] grid-cols-2 gap-2 overflow-y-auto pe-1"
+      >
+        {props.shots.map((shot) => (
+          <li key={shot.key} className="flex min-w-0 flex-col gap-1">
+            <ShotThumbnail
+              shot={shot}
+              className="aspect-[4/3] w-full"
+              {...(picking ? { selected: pickedRole(shot) } : {})}
+              onOpen={() => (picking ? pick(shot) : props.onOpenShot(shot.key))}
+            />
+            <span className="min-w-0 truncate text-2xs">
+              <span className="text-muted-foreground/70 tabular-nums">
+                {props.formatTime(shot.atMs)}
+              </span>{" "}
+              <span className="text-foreground/80">{shot.title}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {comparing ? (
+        <ShotCompareDialog
+          before={comparing.before}
+          after={comparing.after}
+          formatTime={props.formatTime}
+          onClose={() => setComparing(null)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function ShotCompareDialog(props: {
+  readonly before: TimelineShotView;
+  readonly after: TimelineShotView;
+  readonly formatTime: (ms: number) => string;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const [split, setSplit] = useState(50);
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <DialogPopup className="max-w-5xl">
+        <DialogHeader>
+          <DialogTitle>
+            <T>Compare shots</T>
+          </DialogTitle>
+        </DialogHeader>
+        <DialogPanel>
+          <div className="flex flex-col gap-3">
+            <div className="flex justify-between gap-4 text-xs">
+              <span className="min-w-0 truncate">
+                <span className="font-medium">{gt`Before`}</span>{" "}
+                <span className="text-muted-foreground tabular-nums">
+                  {props.formatTime(props.before.atMs)}
+                </span>{" "}
+                <span className="text-muted-foreground">{props.before.title}</span>
+              </span>
+              <span className="min-w-0 truncate text-end">
+                <span className="font-medium">{gt`After`}</span>{" "}
+                <span className="text-muted-foreground tabular-nums">
+                  {props.formatTime(props.after.atMs)}
+                </span>{" "}
+                <span className="text-muted-foreground">{props.after.title}</span>
+              </span>
+            </div>
+            <div className="relative overflow-hidden rounded-lg border border-border bg-muted">
+              <img
+                src={props.after.src ?? undefined}
+                alt={props.after.title || gt`After`}
+                className="block w-full select-none"
+                draggable={false}
+              />
+              <img
+                src={props.before.src ?? undefined}
+                alt={props.before.title || gt`Before`}
+                className="absolute inset-0 size-full object-cover object-top select-none"
+                style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}
+                draggable={false}
+              />
+              <span
+                aria-hidden
+                className="pointer-events-none absolute inset-y-0 w-0.5 bg-background shadow"
+                style={{ left: `${split}%` }}
+              />
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={split}
+                aria-label={gt`Before and after split`}
+                onChange={(event) => setSplit(Number(event.currentTarget.value))}
+                className="absolute inset-0 size-full cursor-ew-resize opacity-0"
+              />
+            </div>
+          </div>
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
   );
 }
 
@@ -403,7 +804,7 @@ function TimelineRow({
   dot,
   children,
 }: {
-  readonly dot: "now" | "asked" | "user" | "assistant";
+  readonly dot: "now" | "asked" | "user" | "assistant" | "shot";
   readonly children: ReactNode;
 }) {
   return (
@@ -416,6 +817,7 @@ function TimelineRow({
           dot === "asked" && "border-destructive bg-destructive",
           dot === "user" && "border-foreground/80 bg-background",
           dot === "assistant" && "border-muted-foreground/60 bg-muted",
+          dot === "shot" && "rounded-xs border-info bg-info/20",
         )}
       />
       <span className="block min-w-0 wrap-anywhere">{children}</span>

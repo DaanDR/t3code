@@ -2,12 +2,15 @@ import type { ChatAttachment } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  attachShotsToTurns,
+  collectTimelineShots,
   deriveTimelineTurns,
   extractTimelineLinks,
   firstSentence,
   formatGap,
   groupTimelineByDay,
   summarizeMessageText,
+  type TimelineShotSourceItem,
   type TimelineSourceMessage,
 } from "./threadTimeline.logic";
 
@@ -187,5 +190,78 @@ describe("text helpers", () => {
       ],
       "minutes, hours and days",
     ).toEqual(["13m", "1h 2m", "1h", "2d 4h"]);
+  });
+});
+
+function tool(
+  overrides: Partial<TimelineShotSourceItem> & Pick<TimelineShotSourceItem, "id">,
+): TimelineShotSourceItem {
+  return {
+    runId: "run-1",
+    status: "completed",
+    title: null,
+    toolName: null,
+    viewedImagePath: null,
+    outputImageCount: 0,
+    atMs: T0,
+    ...overrides,
+  };
+}
+
+describe("collectTimelineShots", () => {
+  it("lists each viewed file once at its latest viewing, plus every returned image, newest first", () => {
+    const shots = collectTimelineShots([
+      tool({ id: "a", viewedImagePath: "/tmp/login-page.png", atMs: T0 }),
+      tool({ id: "b", viewedImagePath: "/tmp/login-page.png", atMs: T0 + 5 * MINUTE }),
+      tool({ id: "c", title: "Take screenshot", outputImageCount: 2, atMs: T0 + 2 * MINUTE }),
+      tool({ id: "d", toolName: "browser", outputImageCount: 1, atMs: T0 + MINUTE }),
+    ]);
+
+    expect(
+      shots.map((shot) => [shot.key, shot.title, shot.atMs]),
+      "the viewed file collapses to its latest time; output images keep their index",
+    ).toEqual([
+      ["viewed:/tmp/login-page.png", "login page", T0 + 5 * MINUTE],
+      ["output:c:0", "Take screenshot", T0 + 2 * MINUTE],
+      ["output:c:1", "Take screenshot", T0 + 2 * MINUTE],
+      ["output:d:0", "browser", T0 + MINUTE],
+    ]);
+  });
+
+  it("leaves out calls that have not finished", () => {
+    expect(
+      collectTimelineShots([
+        tool({ id: "running", status: "running", viewedImagePath: "/tmp/a.png" }),
+        tool({ id: "failed", status: "failed", outputImageCount: 1 }),
+      ]),
+      "a running or failed call has no image to show",
+    ).toEqual([]);
+  });
+});
+
+describe("attachShotsToTurns", () => {
+  const turns = deriveTimelineTurns([
+    message({ id: "u1", text: "Check login", createdAtMs: T0 }),
+    message({ id: "a1", role: "assistant", runId: "run-1", createdAtMs: T0 + 10 * MINUTE }),
+    message({ id: "u2", text: "Now the dashboard", createdAtMs: T0 + 20 * MINUTE }),
+  ]);
+
+  it("puts a shot under its run's answer, and a shot without a run under the latest turn before it", () => {
+    const shots = collectTimelineShots([
+      tool({ id: "s1", runId: "run-1", outputImageCount: 1, atMs: T0 + 2 * MINUTE }),
+      tool({ id: "s2", runId: null, outputImageCount: 1, atMs: T0 + 25 * MINUTE }),
+      tool({ id: "s3", runId: null, outputImageCount: 1, atMs: T0 - MINUTE }),
+    ]);
+
+    const byTurn = attachShotsToTurns(turns, shots);
+
+    expect(
+      Object.fromEntries([...byTurn].map(([id, list]) => [id, list.map((shot) => shot.key)])),
+      "run match first, then time, and a shot older than every turn goes to the oldest",
+    ).toEqual({
+      a1: ["output:s1:0"],
+      u2: ["output:s2:0"],
+      u1: ["output:s3:0"],
+    });
   });
 });
