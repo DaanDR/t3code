@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { resolvePromptLinkModelSelection } from "@t3tools/client-runtime/prompt-links";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
@@ -17,6 +18,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { ChevronRightIcon, PlayIcon, RefreshCwIcon, UsersIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState, type MouseEvent, type ReactNode } from "react";
@@ -64,6 +66,7 @@ import {
   parseMyWorkConfig,
   parseReviewResult,
   parseSprintFile,
+  partitionReviewedRows,
   resolveReviewRunStatus,
   type ReviewRunStatus,
   promptTitle,
@@ -71,11 +74,13 @@ import {
   reviewResultPath,
   SPRINT_SYNC_TIMEOUT_MS,
   sprintSyncLanded,
+  viewerReviewOf,
   type MyWorkConfig,
   type MyWorkPullRequest,
   type MyWorkRow,
   type ReviewKind,
   type SprintTicket,
+  type ViewerReview,
 } from "./myWork.logic";
 import { reviewThreadKey, useMyWorkStore, type MyWorkReviewThread } from "./myWorkStore";
 
@@ -102,6 +107,71 @@ function toMyWorkPullRequest(entry: PullRequestListEntry): MyWorkPullRequest {
     authorName: entry.author?.name ?? null,
     viewerReviewRequested: entry.viewerReviewRequested,
   };
+}
+
+interface ReviewedCandidate {
+  readonly projectId: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly url: string;
+}
+
+const NO_VIEWER_REVIEWS: ReadonlyMap<string, ViewerReview> = new Map();
+const noViewerReviewsAtom = Atom.make(NO_VIEWER_REVIEWS);
+
+// Keyed by a JSON string so the same candidates share one atom across renders.
+const viewerReviewsAtom = Atom.family((key: string) => {
+  const { environmentId, viewer, candidates } = JSON.parse(key) as {
+    readonly environmentId: EnvironmentId;
+    readonly viewer: string;
+    readonly candidates: ReadonlyArray<ReviewedCandidate>;
+  };
+  return Atom.make((get) => {
+    const reviews = new Map<string, ViewerReview>();
+    for (const candidate of candidates) {
+      // Loading or failed activity counts as not reviewed, so the row stays in to review.
+      const activity = AsyncResult.getOrElse(
+        get(
+          pullRequestEnvironment.activity({
+            environmentId,
+            input: {
+              projectId: candidate.projectId as ProjectId,
+              repository: candidate.repository,
+              number: candidate.number,
+            },
+          }),
+        ),
+        () => null,
+      );
+      const review = activity === null ? null : viewerReviewOf(activity, viewer);
+      if (review !== null) reviews.set(candidate.url, review);
+    }
+    return reviews as ReadonlyMap<string, ViewerReview>;
+  }).pipe(Atom.withLabel(`my-work:viewer-reviews:${key}`));
+});
+
+function useViewerReviews(
+  environmentId: EnvironmentId,
+  viewer: string | null,
+  rows: ReadonlyArray<MyWorkRow>,
+): ReadonlyMap<string, ViewerReview> {
+  const candidates = rows.flatMap((row): ReadonlyArray<ReviewedCandidate> =>
+    row.kind === "review" && !row.requested
+      ? [
+          {
+            projectId: row.pr.projectId,
+            repository: row.pr.repository,
+            number: row.pr.number,
+            url: row.pr.url,
+          },
+        ]
+      : [],
+  );
+  return useAtomValue(
+    viewer === null || candidates.length === 0
+      ? noViewerReviewsAtom
+      : viewerReviewsAtom(JSON.stringify({ environmentId, viewer, candidates })),
+  );
 }
 
 /** Hidden entirely until the local config file exists. */
@@ -359,6 +429,8 @@ function MyWorkCard(props: {
     team: (teamQuery.data?.entries ?? []).map(toMyWorkPullRequest),
     viewerLogin,
   });
+  const viewerReviews = useViewerReviews(environmentId, viewerLogin, sections.toReview);
+  const { toReview, reviewedByYou } = partitionReviewedRows(sections.toReview, viewerReviews);
   const stale = isSprintStale(sprintFile, nowMs, config.staleAfterMinutes);
   const context: CardContext = {
     config,
@@ -470,7 +542,20 @@ function MyWorkCard(props: {
       ) : null}
 
       <Section title={gt`Needs you`} rows={sections.needsYou} context={context} />
-      <Section title={gt`To review`} rows={sections.toReview} context={context} />
+      <Section
+        title={gt`To review`}
+        rows={toReview}
+        count={toReview.length}
+        context={context}
+        fold={
+          reviewedByYou.length > 0
+            ? {
+                label: gt`Reviewed by you (${{ count: reviewedByYou.length }})`,
+                rows: reviewedByYou,
+              }
+            : null
+        }
+      />
       <Section
         title={gt`To pick up`}
         rows={sections.toPickUp}
@@ -516,12 +601,14 @@ function Section(props: {
 }) {
   const [open, setOpen] = useState(false);
   const count = props.count ?? props.rows.length + (props.fold?.rows.length ?? 0);
-  if (count === 0) return null;
+  if (props.rows.length === 0 && (props.fold?.rows.length ?? 0) === 0) return null;
   return (
     <section className="flex flex-col">
       <div className="flex items-center gap-1.5 px-1.5 pt-2 pb-1 text-2xs text-muted-foreground">
         {props.title}
-        <span className="rounded-full bg-muted px-1.5 tabular-nums">{count}</span>
+        {count > 0 ? (
+          <span className="rounded-full bg-muted px-1.5 tabular-nums">{count}</span>
+        ) : null}
       </div>
       <ul className="flex flex-col gap-0.5">
         {props.rows.map((row) => (
@@ -949,6 +1036,12 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
             <>
               <Dot />
               <span className="text-info-foreground">{gt`requested`}</span>
+            </>
+          ) : null}
+          {row.newCommitsSinceReview ? (
+            <>
+              <Dot />
+              <span>{gt`new commits since your review`}</span>
             </>
           ) : null}
         </>

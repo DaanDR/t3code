@@ -13,11 +13,15 @@ import {
   parseMyWorkConfig,
   parseReviewResult,
   parseSprintFile,
+  partitionReviewedRows,
   promptTitle,
   resultBelongsToRun,
   reviewResultPath,
   ticketKeysIn,
+  viewerReviewOf,
   type MyWorkPullRequest,
+  type MyWorkRow,
+  type ViewerReview,
   type SprintFile,
   type SprintTicket,
 } from "./myWork.logic";
@@ -302,6 +306,121 @@ describe("team pull requests to review", () => {
       team: [shared],
     });
     expect(sections.toReview).toHaveLength(1);
+  });
+});
+
+describe("pull requests the viewer already reviewed", () => {
+  const actor = (login: string) => ({ login, name: null, avatarUrl: null });
+  const comment = (login: string, kind: "review" | "issue-comment", createdAt: string) => ({
+    id: `${login}-${kind}-${createdAt}`,
+    kind,
+    author: actor(login),
+    body: "text",
+    createdAt,
+    url: null,
+    path: null,
+    reviewState: kind === "review" ? "COMMENTED" : null,
+  });
+  const threadComment = (login: string, createdAt: string) => ({
+    id: `${login}-line-${createdAt}`,
+    author: actor(login),
+    body: "line",
+    createdAt,
+    url: null,
+  });
+  const commit = (committedDate: string) => ({
+    oid: `oid-${committedDate}`,
+    messageHeadline: "change",
+    committedDate,
+    authors: [],
+  });
+  const activity = (input: {
+    reviewers?: ReadonlyArray<string>;
+    comments?: ReadonlyArray<ReturnType<typeof comment>>;
+    lines?: ReadonlyArray<ReturnType<typeof threadComment>>;
+    commits?: ReadonlyArray<string>;
+  }) => ({
+    reviewers: (input.reviewers ?? []).map(actor),
+    comments: input.comments ?? [],
+    reviewThreads: [
+      {
+        id: "thread-1",
+        path: "src/a.ts",
+        line: 1,
+        side: "right" as const,
+        isResolved: false,
+        isOutdated: false,
+        comments: input.lines ?? [],
+      },
+    ],
+    commits: (input.commits ?? []).map(commit),
+  });
+
+  it("is null when the viewer left no review", () => {
+    expect(
+      viewerReviewOf(
+        activity({
+          reviewers: ["alice"],
+          comments: [comment("Viewer", "issue-comment", "2026-01-10T10:00:00Z")],
+        }),
+        "viewer",
+      ),
+    ).toBeNull();
+  });
+
+  it("counts a bodyless review that only lists the viewer as a reviewer", () => {
+    expect(
+      viewerReviewOf(
+        activity({ reviewers: ["Viewer"], commits: ["2026-01-11T10:00:00Z"] }),
+        "viewer",
+      ),
+    ).toEqual({ reviewedAt: null, newCommitsSince: false });
+  });
+
+  it("takes the latest review or line comment and compares commits with it", () => {
+    const reviewed = activity({
+      reviewers: ["viewer"],
+      comments: [comment("viewer", "review", "2026-01-10T09:00:00Z")],
+      lines: [
+        threadComment("viewer", "2026-01-10T10:00:00Z"),
+        threadComment("alice", "2026-01-10T12:00:00Z"),
+      ],
+      commits: ["2026-01-10T08:00:00Z"],
+    });
+    expect(viewerReviewOf(reviewed, "viewer")).toEqual({
+      reviewedAt: "2026-01-10T10:00:00Z",
+      newCommitsSince: false,
+    });
+    expect(
+      viewerReviewOf({ ...reviewed, commits: [commit("2026-01-10T11:00:00Z")] }, "viewer"),
+    ).toEqual({ reviewedAt: "2026-01-10T10:00:00Z", newCommitsSince: true });
+  });
+
+  it("folds reviewed rows, keeps requested ones and flags new commits", () => {
+    const row = (number: number, requested = false): MyWorkRow => ({
+      kind: "review",
+      pr: pr({ number, authorLogin: "alice" }),
+      tickets: [],
+      requested,
+    });
+    const urlOf = (number: number) => pr({ number }).url;
+    const reviews = new Map<string, ViewerReview>([
+      [urlOf(1), { reviewedAt: "2026-01-10T10:00:00Z", newCommitsSince: false }],
+      [urlOf(2), { reviewedAt: "2026-01-10T10:00:00Z", newCommitsSince: true }],
+      [urlOf(3), { reviewedAt: null, newCommitsSince: false }],
+    ]);
+    const { toReview, reviewedByYou } = partitionReviewedRows(
+      [row(1), row(2), row(3, true), row(4)],
+      reviews,
+    );
+    expect(toReview.map((entry) => (entry.kind === "review" ? entry.pr.number : 0))).toEqual([
+      2, 3, 4,
+    ]);
+    expect(toReview[0]).toMatchObject({ newCommitsSinceReview: true });
+    expect(toReview[1]).not.toHaveProperty("newCommitsSinceReview");
+    expect(reviewedByYou.map((entry) => (entry.kind === "review" ? entry.pr.number : 0))).toEqual([
+      1,
+    ]);
   });
 });
 

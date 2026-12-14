@@ -1,3 +1,4 @@
+import type { PullRequestActivity } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -101,6 +102,7 @@ export type MyWorkRow =
       readonly pr: MyWorkPullRequest;
       readonly tickets: ReadonlyArray<SprintTicket>;
       readonly requested: boolean;
+      readonly newCommitsSinceReview?: boolean;
     }
   | {
       readonly kind: "ticket";
@@ -252,6 +254,65 @@ export function deriveMyWorkSections(input: {
     hiddenCount,
     sprintTicketCount: tickets.length,
   };
+}
+
+export interface ViewerReview {
+  readonly reviewedAt: string | null;
+  readonly newCommitsSince: boolean;
+}
+
+/** Null when the viewer has not reviewed; a bodyless review only shows in `reviewers`. */
+export function viewerReviewOf(
+  activity: Pick<PullRequestActivity, "reviewers" | "comments" | "reviewThreads" | "commits">,
+  viewerLogin: string,
+): ViewerReview | null {
+  const viewer = viewerLogin.toLowerCase();
+  const isViewer = (login: string | undefined) => login?.toLowerCase() === viewer;
+  const stamps = [
+    ...activity.comments
+      .filter((comment) => comment.kind === "review" && isViewer(comment.author?.login))
+      .map((comment) => comment.createdAt),
+    ...activity.reviewThreads.flatMap((thread) =>
+      thread.comments
+        .filter((comment) => isViewer(comment.author?.login))
+        .map((comment) => comment.createdAt),
+    ),
+  ];
+  const listed = (activity.reviewers ?? []).some((reviewer) => isViewer(reviewer.login));
+  if (!listed && stamps.length === 0) return null;
+  const reviewedAt = stamps.reduce<string | null>(
+    (latest, stamp) => (latest === null || Date.parse(stamp) > Date.parse(latest) ? stamp : latest),
+    null,
+  );
+  const reviewedMs = reviewedAt === null ? null : Date.parse(reviewedAt);
+  return {
+    reviewedAt,
+    newCommitsSince:
+      reviewedMs !== null &&
+      activity.commits.some((commit) => Date.parse(commit.committedDate) > reviewedMs),
+  };
+}
+
+/**
+ * Moves pull requests the viewer already reviewed, with nothing new since, out of to review.
+ * A request always keeps one in, since re-requesting asks for another look.
+ */
+export function partitionReviewedRows(
+  rows: ReadonlyArray<MyWorkRow>,
+  reviews: ReadonlyMap<string, ViewerReview>,
+): {
+  readonly toReview: ReadonlyArray<MyWorkRow>;
+  readonly reviewedByYou: ReadonlyArray<MyWorkRow>;
+} {
+  const toReview: MyWorkRow[] = [];
+  const reviewedByYou: MyWorkRow[] = [];
+  for (const row of rows) {
+    const review = row.kind === "review" && !row.requested ? reviews.get(row.pr.url) : undefined;
+    if (row.kind !== "review" || review === undefined) toReview.push(row);
+    else if (review.newCommitsSince) toReview.push({ ...row, newCommitsSinceReview: true });
+    else reviewedByYou.push(row);
+  }
+  return { toReview, reviewedByYou };
 }
 
 export function formatAge(iso: string, nowMs: number): string {
