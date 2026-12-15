@@ -213,6 +213,7 @@ export type SidebarListMarker =
   | "active-placeholder"
   | "settled-placeholder"
   | "pinned-divider"
+  | "private-band"
   | "working-header"
   | "snoozed-header"
   | "settled-header";
@@ -301,6 +302,8 @@ export function resolveSidebarDropTarget(
   const active = items[activeIndex];
   const over = items[overIndex];
   if (!active || !over || active.kind === "marker") return null;
+  // The project decides the side, so nothing drops into the private threads.
+  if (over.kind === "marker" && over.marker === "private-band") return null;
   let end = activeIndex + 1;
   if (active.kind === "group") while (inGroup(items[end], active.group)) end += 1;
   const block = items.slice(activeIndex, end);

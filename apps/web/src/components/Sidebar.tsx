@@ -318,6 +318,12 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
+import {
+  SidebarPrivateBand,
+  SidebarWorkHeading,
+  usePrivateProjectKeys,
+} from "./sidebar/SidebarSides";
+import { splitPrivateListItems, splitPrivateThreads } from "./sidebar/sidebarSides.logic";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -621,7 +627,7 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
-  const partition = partitionSidebarThreads({
+  const mixedPartition = partitionSidebarThreads({
     threads,
     scopedProjectKeys,
     delegatedUnderParent,
@@ -633,6 +639,10 @@ function useSidebarThreads(input: {
     sortActiveBySend: folderGroups !== null,
     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
+  // Folders already separate the projects.
+  const privateProjectKeys = usePrivateProjectKeys(folderGroups === null);
+  const partition = splitPrivateThreads(mixedPartition, privateProjectKeys);
+  const { privatePinnedThreads, privateActiveThreads } = partition;
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
@@ -701,6 +711,8 @@ function useSidebarThreads(input: {
     ...(projectFolders === null
       ? activeThreads
       : projectFolders.flatMap((folder) => folder.threads)),
+    ...privatePinnedThreads,
+    ...privateActiveThreads,
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
@@ -709,6 +721,8 @@ function useSidebarThreads(input: {
   for (const [list, section] of [
     [pinnedThreads, "pinned"],
     [activeThreads, "active"],
+    [privatePinnedThreads, "pinned"],
+    [privateActiveThreads, "active"],
     [workingThreads, "working"],
     [snoozedThreads, "snoozed"],
     [settledThreads, "settled"],
@@ -719,12 +733,15 @@ function useSidebarThreads(input: {
     ...partition,
     workingShelfEnabled,
     threads,
+    mixedActiveThreads: mixedPartition.activeThreads,
     searchableThreads:
       optimisticDrop === null
         ? partition.searchableThreads
         : [
             ...pinnedThreads,
             ...activeThreads,
+            ...privatePinnedThreads,
+            ...privateActiveThreads,
             ...workingThreads,
             ...snoozedThreads,
             ...settledThreads,
@@ -1504,6 +1521,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedThreads,
     draggableThreadKeys,
     activeThreads,
+    privatePinnedThreads,
+    privateActiveThreads,
+    mixedActiveThreads,
     workingThreads,
     snoozedThreads,
     settledThreads,
@@ -1565,6 +1585,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       sections: [
         ["pinned", pinnedThreads],
         ["active", projectFolders === null ? activeThreads : []],
+        ["pinned", privatePinnedThreads],
+        ["active", privateActiveThreads],
         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
         ["settled", settledShelfExpanded ? renderedSettledThreads : []],
@@ -2565,11 +2587,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
   const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
+  const hasPrivateThreads = privatePinnedThreads.length + privateActiveThreads.length > 0;
   // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
   const canShowEmptyState =
     showThreadList &&
     draftIds.length === 0 &&
     !hasProjectFolders &&
+    !hasPrivateThreads &&
     pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
       0 &&
     (settledCount === 0 || scopedProjectGroups.length > 0);
@@ -2621,6 +2645,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // Boring mode keeps a pinned open project or one the user filtered to, so it can start a thread.
     if (
       !hasProjectFolders &&
+      !hasPrivateThreads &&
       pinnedThreads.length +
         activeThreads.length +
         workingThreads.length +
@@ -2637,6 +2662,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const activeRows = rowsOf(activeThreads, "active");
     items.push({ kind: "marker", marker: "active-placeholder" });
     items.push(...activeRows);
+    if (hasPrivateThreads) {
+      items.push({ kind: "marker", marker: "private-band" });
+      items.push(...rowsOf(privatePinnedThreads, "pinned"));
+      items.push(...rowsOf(privateActiveThreads, "active"));
+    }
     if (workingThreads.length > 0) {
       items.push({ kind: "marker", marker: "working-header" });
       items.push(...rowsOf(visibleWorkingThreads, "working"));
@@ -2668,13 +2698,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     .join("\n");
   const [sidebarListItemsState, setSidebarListItems] = useState(sidebarListItemsFresh);
   const [sidebarListItemsKeyState, setSidebarListItemsKeyState] = useState(sidebarListItemsKey);
-  let sidebarListItems = sidebarListItemsState;
+  let allListItems = sidebarListItemsState;
   if (sidebarListItemsKeyState !== sidebarListItemsKey) {
     setSidebarListItemsKeyState(sidebarListItemsKey);
     setSidebarListItems(sidebarListItemsFresh);
     // Update the local list too; threadByKey already omits rows moved into collapsed shelves.
-    sidebarListItems = sidebarListItemsFresh;
+    allListItems = sidebarListItemsFresh;
   }
+  const { sidebarListItems, privateListItems } = splitPrivateListItems(allListItems);
   // Nothing below Pinned takes a drop between folders, and the sorting strategy has no place for
   // folder headers, so those rows stay out of it.
   const sortableListItems =
@@ -2751,7 +2782,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { pinnedKeysById, activeKeysById, reorderableKeys } = deriveSidebarReorderKeys({
     enabled: dragState !== null,
     threads: listedThreads,
-    activeThreads,
+    activeThreads: mixedActiveThreads,
     visibleThreads,
     workingShelfEnabled,
     inboxReturnAt,
@@ -4304,7 +4335,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onFileDropDraft={handleFileDrop}
                       />,
                     ];
-                    for (const item of sidebarListItems) {
+                    // Private rows render first, then move into their band below the work rows.
+                    let privateRows: ReactNode[] = [];
+                    for (const item of [...privateListItems, ...sidebarListItems]) {
                       if (item.kind === "group") {
                         const outline = groupOutlines.get(item.key);
                         if (!outline) continue;
@@ -4326,6 +4359,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             contextDrag={rowsAtRest}
                             draggable={
                               (item.section === "pinned" || item.section === "active") &&
+                              !privateListItems.includes(item) &&
                               optimisticDrop === null
                             }
                             timestampFormat={timestampFormat}
@@ -4452,7 +4486,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         continue;
                       }
                       switch (item.marker) {
+                        case "private-band":
+                          items.push(
+                            <SidebarPrivateBand key="private-band">
+                              {privateRows}
+                            </SidebarPrivateBand>,
+                          );
+                          break;
                         case "pinned-header":
+                          privateRows = items.splice(1);
+                          if (
+                            privateRows.length > 0 &&
+                            pinnedThreads.length + activeThreads.length > 0
+                          ) {
+                            items.push(<SidebarWorkHeading key="work-heading" />);
+                          }
                           items.push(
                             <SidebarDragBoundary
                               key="pinned-header"

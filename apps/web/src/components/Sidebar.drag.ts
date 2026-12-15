@@ -30,8 +30,12 @@ const isShelfHeader = (item: SidebarListItem | undefined) =>
     item.marker === "snoozed-header" ||
     item.marker === "settled-header");
 
+const isPrivateBand = (item: SidebarListItem) =>
+  item.kind === "marker" && item.marker === "private-band";
+
 const endsSection = (item: SidebarListItem) =>
-  item.kind === "marker" && (item.marker === "pinned-divider" || isShelfHeader(item));
+  isPrivateBand(item) ||
+  (item.kind === "marker" && (item.marker === "pinned-divider" || isShelfHeader(item)));
 
 /**
  * The row a dragged group is over. A heading and its member rows move as one block, which can be
@@ -116,6 +120,7 @@ export function createSidebarCollisionDetection(
   const shelf = items?.findIndex(isShelfHeader) ?? -1;
   const shelfId = items && shelf >= 0 ? sidebarListItemId(items[shelf]!) : null;
   const settledId = sidebarMarkerId("settled-header");
+  const band = items?.findIndex(isPrivateBand) ?? -1;
   let previousY = activationY;
   let previousTop: number | undefined;
   let section: "pinned" | "active" | undefined;
@@ -160,6 +165,8 @@ export function createSidebarCollisionDetection(
         const y = collisionRect.top + collisionRect.height / 2;
         let distance = Infinity;
         for (let i = from; i < to; i++) {
+          // Over the private threads, the last slot above them stays the nearest.
+          if (i === band) break;
           const id = sidebarListItemId(items[i]!);
           const rect = rects.get(id);
           if (!rect) continue;
@@ -306,6 +313,7 @@ export function createSidebarSortingStrategy(input: {
     projected.push(...groups.pinned);
     marker("pinned-divider");
     section("active");
+    if (items.some(isPrivateBand)) marker("private-band");
     if (items.some((item) => item.kind === "marker" && item.marker === "working-header")) {
       marker("working-header");
       projected.push(...groups.working);
