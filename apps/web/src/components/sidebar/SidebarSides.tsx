@@ -2,7 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useGT } from "gt-react";
-import { BriefcaseIcon, HouseIcon } from "lucide-react";
+import { BriefcaseIcon, HouseIcon, PlusIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
@@ -12,6 +12,8 @@ import { usePrimaryEnvironmentId } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { animateSidebarLayoutChanges, sidebarMarkerId } from "../Sidebar.logic";
+import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   parsePrivateProjects,
   privateProjectKeysOf,
@@ -60,18 +62,25 @@ export function useSidebarSides(enabled: boolean): {
   };
 }
 
-function SideHeading(props: { icon: ReactNode; label: string; isDropTarget?: boolean }) {
+function SideHeading(props: {
+  icon: ReactNode;
+  label: string;
+  newThreadLabel: string;
+  onNewThread: (() => void) | undefined;
+  isDropTarget?: boolean;
+}) {
   return (
     <div
-      role="heading"
-      aria-level={2}
       className={cn(
-        "flex h-8 items-center gap-2 px-2.5 text-xs font-medium",
+        "flex h-8 items-center gap-2 pl-2.5 text-xs font-medium",
+        props.onNewThread ? "pr-1" : "pr-2.5",
         props.isDropTarget ? "text-primary" : "text-sidebar-foreground",
       )}
     >
       {props.icon}
-      <span className="shrink-0">{props.label}</span>
+      <span role="heading" aria-level={2} className="shrink-0">
+        {props.label}
+      </span>
       <span
         aria-hidden
         className={cn(
@@ -79,11 +88,26 @@ function SideHeading(props: { icon: ReactNode; label: string; isDropTarget?: boo
           props.isDropTarget ? "bg-primary/50" : "bg-sidebar-foreground/25",
         )}
       />
+      {props.onNewThread ? (
+        <SharedTooltipTrigger
+          render={
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={props.newThreadLabel}
+              onClick={props.onNewThread}
+            />
+          }
+          label={props.newThreadLabel}
+        >
+          <PlusIcon aria-hidden />
+        </SharedTooltipTrigger>
+      ) : null}
     </div>
   );
 }
 
-export function SidebarWorkHeading() {
+export function SidebarWorkHeading(props: { onNewThread: (() => void) | undefined }) {
   const gt = useGT();
   return (
     <li className="list-none" data-testid="sidebar-work-heading">
@@ -92,6 +116,8 @@ export function SidebarWorkHeading() {
           <BriefcaseIcon aria-hidden className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
         }
         label={gt({ context: "sidebar section" })`Work`}
+        newThreadLabel={gt`New work thread`}
+        onNewThread={props.onNewThread}
       />
     </li>
   );
@@ -119,13 +145,18 @@ function SideMarker(props: {
   );
 }
 
-export function SidebarPrivateHeading(props: { isDropTarget: boolean }) {
+export function SidebarPrivateHeading(props: {
+  isDropTarget: boolean;
+  onNewThread: (() => void) | undefined;
+}) {
   const gt = useGT();
   return (
     <SideMarker marker="private-band" className="pt-3">
       <SideHeading
         icon={<HouseIcon aria-hidden className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />}
         label={gt({ context: "sidebar section" })`Private`}
+        newThreadLabel={gt`New private thread`}
+        onNewThread={props.onNewThread}
         isDropTarget={props.isDropTarget}
       />
     </SideMarker>

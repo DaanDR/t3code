@@ -2,6 +2,7 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
+import type { EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -50,7 +51,10 @@ type SidedThread = Pick<EnvironmentThreadShell, "environmentId" | "id" | "projec
 const threadKeyOf = (thread: SidedThread) =>
   scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 
-const projectSideOf = (thread: SidedThread, sides: SidebarSides): SidebarSide =>
+const projectSideOf = (
+  thread: Pick<SidedThread, "environmentId" | "projectId">,
+  sides: SidebarSides,
+): SidebarSide =>
   sides.privateProjectKeys.has(`${thread.environmentId}:${thread.projectId}`) ? "private" : "work";
 
 /** Stores a side only while it differs from the project's, so a thread dragged back follows it. */
@@ -63,6 +67,48 @@ export function withThreadSide(
   return side === projectSideOf(thread, sides)
     ? others
     : { ...others, [threadKeyOf(thread)]: side };
+}
+
+type SideProject = Pick<EnvironmentProject, "environmentId" | "id" | "archivedAt">;
+
+/**
+ * The project a new thread on `side` starts in: the viewed one, else the one last written to, else
+ * the first. Only a project of that side counts, since the project decides where the thread lists.
+ */
+export function newThreadProjectOn<T extends SideProject>(
+  side: SidebarSide,
+  input: {
+    readonly sides: SidebarSides;
+    readonly projects: readonly T[];
+    readonly threads: ReadonlyArray<
+      Pick<EnvironmentThreadShell, "environmentId" | "projectId" | "latestUserMessageAt">
+    >;
+    readonly viewed: Pick<EnvironmentThreadShell, "environmentId" | "projectId"> | null;
+    readonly connectedEnvironmentIds: readonly EnvironmentId[];
+  },
+): T | null {
+  const candidates = new Map(
+    input.projects
+      .filter(
+        (project) =>
+          project.archivedAt == null &&
+          input.connectedEnvironmentIds.includes(project.environmentId) &&
+          projectSideOf({ ...project, projectId: project.id }, input.sides) === side,
+      )
+      .map((project) => [`${project.environmentId}:${project.id}`, project] as const),
+  );
+  const projectOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "projectId">) =>
+    candidates.get(`${thread.environmentId}:${thread.projectId}`);
+  const viewed = input.viewed && projectOf(input.viewed);
+  if (viewed) return viewed;
+  let latest: { readonly at: number; readonly project: T } | null = null;
+  for (const thread of input.threads) {
+    const project = projectOf(thread);
+    if (!project || thread.latestUserMessageAt === null) continue;
+    const at = Date.parse(thread.latestUserMessageAt);
+    if (latest === null || at > latest.at) latest = { at, project };
+  }
+  return latest?.project ?? candidates.values().next().value ?? null;
 }
 
 interface SidebarLists {

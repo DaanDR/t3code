@@ -325,7 +325,12 @@ import {
   SidebarWorkHeading,
   useSidebarSides,
 } from "./sidebar/SidebarSides";
-import { PRIVATE_END_ID, splitPrivateThreads } from "./sidebar/sidebarSides.logic";
+import {
+  newThreadProjectOn,
+  PRIVATE_END_ID,
+  type SidebarSide,
+  splitPrivateThreads,
+} from "./sidebar/sidebarSides.logic";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -734,7 +739,7 @@ function useSidebarThreads(input: {
   return {
     ...partition,
     workingShelfEnabled,
-    hasSides: sides !== null,
+    sides,
     setThreadSide,
     privateKeys: new Set([...privatePinnedThreads, ...privateActiveThreads].map(threadShellKey)),
     threads,
@@ -1530,7 +1535,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     privatePinnedThreads,
     privateActiveThreads,
     mixedActiveThreads,
-    hasSides,
+    sides,
     setThreadSide,
     privateKeys,
     workingThreads,
@@ -2600,6 +2605,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
   const hasPrivateThreads = privateKeys.size > 0;
   const hasWorkThreads = pinnedThreads.length + activeThreads.length > 0;
+  // Each heading shows while its own side is empty too, so a thread can be dropped or started there.
+  const showSides = sides !== null && (hasPrivateThreads || hasWorkThreads);
+  const newThreadOn = (side: SidebarSide) => {
+    const project =
+      sides &&
+      newThreadProjectOn(side, {
+        sides,
+        projects,
+        threads,
+        viewed: newThreadContext.activeThread ?? newThreadContext.activeDraftThread,
+        connectedEnvironmentIds,
+      });
+    if (!project) return undefined;
+    return () => {
+      if (isMobile) setOpenMobile(false);
+      void handleNewThread(scopeProjectRef(project.environmentId, project.id));
+    };
+  };
   // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
   const canShowEmptyState =
     showThreadList &&
@@ -2674,8 +2697,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const activeRows = rowsOf(activeThreads, "active");
     items.push({ kind: "marker", marker: "active-placeholder" });
     items.push(...activeRows);
-    // Private shows while it is empty too, so a thread can be dropped there.
-    if (hasSides && (hasPrivateThreads || hasWorkThreads)) {
+    if (showSides) {
       items.push({ kind: "marker", marker: "private-band" });
       items.push(...rowsOf(privatePinnedThreads, "pinned"));
       items.push(...rowsOf(privateActiveThreads, "active"));
@@ -4564,6 +4586,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             <SidebarPrivateHeading
                               key="private-band"
                               isDropTarget={!isContextDrag && dragState?.targetPrivate === true}
+                              onNewThread={newThreadOn("private")}
                             />,
                           );
                           break;
@@ -4571,8 +4594,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           items.push(<SidebarPrivateEnd key="private-end" />);
                           break;
                         case "pinned-header":
-                          if (hasSides && hasWorkThreads)
-                            items.push(<SidebarWorkHeading key="work-heading" />);
+                          if (showSides)
+                            items.push(
+                              <SidebarWorkHeading
+                                key="work-heading"
+                                onNewThread={newThreadOn("work")}
+                              />,
+                            );
                           items.push(
                             <SidebarDragBoundary
                               key="pinned-header"

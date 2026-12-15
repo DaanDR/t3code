@@ -12,6 +12,7 @@ import {
   type SidebarSection,
 } from "../Sidebar.logic";
 import {
+  newThreadProjectOn,
   parsePrivateProjects,
   PRIVATE_END_ID,
   privateProjectKeysOf,
@@ -46,6 +47,57 @@ describe("private projects", () => {
     expect([...privateProjectKeysOf(projects, names!)]).toEqual(["env:home"]);
     expect(parsePrivateProjects("{")).toBeNull();
     expect(parsePrivateProjects('{"privateProjects":"home stuff"}')).toBeNull();
+  });
+});
+
+describe("newThreadProjectOn", () => {
+  const project = (id: string, environmentId = ENV, archivedAt: string | null = null) => ({
+    environmentId,
+    id: ProjectId.make(id),
+    archivedAt,
+  });
+  const wrote = (projectId: string, latestUserMessageAt: string | null) => ({
+    environmentId: ENV,
+    projectId: ProjectId.make(projectId),
+    latestUserMessageAt,
+  });
+  const sides = { privateProjectKeys: new Set(["env:home", "env:garden"]), threadSides: {} };
+  const input = {
+    sides,
+    projects: [project("office"), project("home"), project("garden"), project("lab")],
+    threads: [
+      wrote("home", "2026-01-01T00:00:00Z"),
+      wrote("garden", "2026-01-02T00:00:00Z"),
+      wrote("lab", "2026-01-03T00:00:00Z"),
+      wrote("office", null),
+    ],
+    viewed: null,
+    connectedEnvironmentIds: [ENV],
+  };
+
+  it("takes the viewed project only on its own side, then the last one written to", () => {
+    const viewed = wrote("home", null);
+    expect(newThreadProjectOn("private", { ...input, viewed })?.id).toBe("home");
+    expect(newThreadProjectOn("work", { ...input, viewed })?.id).toBe("lab");
+    expect(newThreadProjectOn("private", input)?.id).toBe("garden");
+    expect(newThreadProjectOn("private", { ...input, threads: [] })?.id).toBe("home");
+  });
+
+  it("offers nothing when the side has no open project on a connected machine", () => {
+    const away = EnvironmentId.make("away");
+    const projects = [
+      project("office"),
+      project("home", ENV, "2026-01-01T00:00:00Z"),
+      project("garden", away),
+    ];
+    const privateProjectKeys = new Set(["env:home", "away:garden"]);
+    expect(
+      newThreadProjectOn("private", {
+        ...input,
+        projects,
+        sides: { privateProjectKeys, threadSides: {} },
+      }),
+    ).toBeNull();
   });
 });
 
