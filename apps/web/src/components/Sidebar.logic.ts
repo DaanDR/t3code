@@ -214,6 +214,7 @@ export type SidebarListMarker =
   | "settled-placeholder"
   | "pinned-divider"
   | "private-band"
+  | "private-end"
   | "working-header"
   | "snoozed-header"
   | "settled-header";
@@ -244,6 +245,13 @@ export type SidebarListItem =
 
 export function sidebarListItemId(item: SidebarListItem): string {
   return item.kind === "marker" ? sidebarMarkerId(item.marker) : item.key;
+}
+
+/** The private rows lie between the two indexes. Both are -1 in a list without sides. */
+export function sidebarPrivateRange(items: readonly SidebarListItem[]) {
+  const indexOf = (marker: SidebarListMarker) =>
+    items.findIndex((item) => item.kind === "marker" && item.marker === marker);
+  return { start: indexOf("private-band"), end: indexOf("private-end") };
 }
 
 function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number): SidebarSection {
@@ -302,8 +310,11 @@ export function resolveSidebarDropTarget(
   const active = items[activeIndex];
   const over = items[overIndex];
   if (!active || !over || active.kind === "marker") return null;
-  // The project decides the side, so nothing drops into the private threads.
-  if (over.kind === "marker" && over.marker === "private-band") return null;
+  // A drop among the private rows changes the thread's side and not its place. From below, the
+  // private heading is the slot after the last Active row.
+  const sides = sidebarPrivateRange(items);
+  const fromBelow = activeIndex > sides.start;
+  if (overIndex >= sides.start + (fromBelow ? 1 : 0) && overIndex <= sides.end) return null;
   let end = activeIndex + 1;
   if (active.kind === "group") while (inGroup(items[end], active.group)) end += 1;
   const block = items.slice(activeIndex, end);
@@ -341,6 +352,7 @@ export function resolveSidebarDropTarget(
     if (item.kind === "marker") {
       if (item.marker === "pinned-divider") currentSection = "active";
       else if (
+        item.marker === "private-band" ||
         item.marker === "working-header" ||
         item.marker === "snoozed-header" ||
         item.marker === "settled-header"

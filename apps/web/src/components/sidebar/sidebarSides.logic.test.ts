@@ -13,14 +13,18 @@ import {
 } from "../Sidebar.logic";
 import {
   parsePrivateProjects,
-  PRIVATE_BAND_ID,
+  PRIVATE_END_ID,
   privateProjectKeysOf,
-  splitPrivateListItems,
+  type SidebarThreadSides,
   splitPrivateThreads,
+  withThreadSide,
 } from "./sidebarSides.logic";
 
 const ENV = EnvironmentId.make("env");
-const HOME = new Set(["env:home"]);
+const home = (threadSides: SidebarThreadSides = {}) => ({
+  privateProjectKeys: new Set(["env:home"]),
+  threadSides,
+});
 
 const shell = (id: string, project: string, group?: string) =>
   ({
@@ -30,15 +34,6 @@ const shell = (id: string, project: string, group?: string) =>
     group: group === undefined ? null : { id: group, name: group },
   }) as unknown as EnvironmentThreadShell;
 
-const lists = (
-  pinnedThreads: readonly EnvironmentThreadShell[],
-  activeThreads: readonly EnvironmentThreadShell[],
-) => ({
-  pinnedThreads,
-  activeThreads,
-  draggableThreadKeys: new Set([...pinnedThreads, ...activeThreads].map((t) => `env:${t.id}`)),
-});
-
 const ids = (threads: readonly EnvironmentThreadShell[]) => threads.map((thread) => thread.id);
 
 describe("private projects", () => {
@@ -47,46 +42,60 @@ describe("private projects", () => {
       { environmentId: ENV, id: ProjectId.make("home"), title: "Home Stuff" },
       { environmentId: ENV, id: ProjectId.make("office"), title: "Office" },
     ];
-    const keys = (contents: string) => [
-      ...privateProjectKeysOf(projects, parsePrivateProjects(contents)),
-    ];
-    expect(keys('{"privateProjects":[" home stuff "]}')).toEqual(["env:home"]);
-    expect(keys("{")).toEqual([]);
-    expect(keys('{"privateProjects":"home stuff"}')).toEqual([]);
+    const names = parsePrivateProjects('{"privateProjects":[" home stuff "]}');
+    expect([...privateProjectKeysOf(projects, names!)]).toEqual(["env:home"]);
+    expect(parsePrivateProjects("{")).toBeNull();
+    expect(parsePrivateProjects('{"privateProjects":"home stuff"}')).toBeNull();
   });
 });
 
 describe("splitPrivateThreads", () => {
   it("moves private threads out of pinned and active in their own order", () => {
     const split = splitPrivateThreads(
-      lists(
-        [shell("p1", "home"), shell("p2", "office")],
-        [shell("a1", "office"), shell("a2", "home")],
-      ),
-      HOME,
+      {
+        pinnedThreads: [shell("p1", "home"), shell("p2", "office")],
+        activeThreads: [shell("a1", "office"), shell("a2", "home")],
+      },
+      home(),
     );
     expect(ids(split.pinnedThreads)).toEqual(["p2"]);
     expect(ids(split.activeThreads)).toEqual(["a1"]);
     expect(ids(split.privatePinnedThreads)).toEqual(["p1"]);
     expect(ids(split.privateActiveThreads)).toEqual(["a2"]);
-    expect([...split.draggableThreadKeys]).toEqual(["env:p2", "env:a1"]);
   });
 
   it("keeps a group whole: private when every member is, otherwise under work", () => {
     const split = splitPrivateThreads(
-      lists(
-        [],
-        [
+      {
+        pinnedThreads: [],
+        activeThreads: [
           shell("m1", "home", "mixed"),
           shell("m2", "office", "mixed"),
           shell("h1", "home", "home-only"),
           shell("h2", "home", "home-only"),
         ],
-      ),
-      HOME,
+      },
+      home(),
     );
     expect(ids(split.activeThreads)).toEqual(["m1", "m2"]);
     expect(ids(split.privateActiveThreads)).toEqual(["h1", "h2"]);
+  });
+
+  it("puts a dragged thread on its own side, and back on its project's when dragged back", () => {
+    const office = shell("a1", "office");
+    const personal = shell("a2", "home");
+    let sides = home();
+    sides = home(withThreadSide(sides, office, "private"));
+    sides = home(withThreadSide(sides, personal, "work"));
+    const split = splitPrivateThreads(
+      { pinnedThreads: [], activeThreads: [office, personal] },
+      sides,
+    );
+    expect(ids(split.activeThreads)).toEqual(["a2"]);
+    expect(ids(split.privateActiveThreads)).toEqual(["a1"]);
+    sides = home(withThreadSide(sides, office, "work"));
+    sides = home(withThreadSide(sides, personal, "private"));
+    expect(sides.threadSides).toEqual({});
   });
 });
 
@@ -97,53 +106,75 @@ describe("dragging next to the private threads", () => {
     key,
     section,
   });
-  const { sidebarListItems: items, privateListItems } = splitPrivateListItems([
+  const items = [
     marker("pinned-header"),
     marker("pinned-divider"),
     marker("active-placeholder"),
     row("a1", "active"),
     row("a2", "active"),
     marker("private-band"),
-    row("home", "active"),
+    row("home", "pinned"),
+    marker("private-end"),
     marker("settled-header"),
     marker("settled-placeholder"),
     row("s1", "settled"),
-  ]);
+  ];
+  const BAND = sidebarMarkerId("private-band");
 
-  it("hides private rows from the drag and refuses a drop on them", () => {
-    expect(privateListItems.map(sidebarListItemId)).toEqual(["home"]);
-    expect(items.map(sidebarListItemId)).not.toContain("home");
-    expect(resolveSidebarDropTarget(items, "a1", PRIVATE_BAND_ID)).toBeNull();
+  it("gives a private row a place in work and gives nothing a place in private", () => {
+    expect(resolveSidebarDropTarget(items, "home", "a2")?.activeOrder).toEqual([
+      "a1",
+      "home",
+      "a2",
+    ]);
+    expect(resolveSidebarDropTarget(items, "home", BAND)?.activeOrder).toEqual([
+      "a1",
+      "a2",
+      "home",
+    ]);
     expect(resolveSidebarDropTarget(items, "a1", "a2")?.activeOrder).toEqual(["a2", "a1"]);
+    expect(
+      resolveSidebarDropTarget(items, "home", sidebarMarkerId("settled-header"))?.section,
+    ).toBe("settled");
+    for (const over of [BAND, "home", PRIVATE_END_ID])
+      expect(resolveSidebarDropTarget(items, "a1", over)).toBeNull();
+    for (const over of ["home", PRIVATE_END_ID])
+      expect(resolveSidebarDropTarget(items, "s1", over)).toBeNull();
   });
 
-  it("moves the private block up with the list when a work thread settles", () => {
-    const heights = [0, 0, 0, 82, 82, 120, 32, 0, 36];
+  it("moves the private rows with the list around a drag", () => {
+    const heights = [0, 0, 0, 82, 82, 44, 82, 0, 32, 0, 36];
     let top = 0;
     const rects = heights.map((height) => {
       const rect = { top, height, bottom: top + height, left: 0, right: 260, width: 260 };
       top += height + 1;
       return rect;
     });
-    const strategy = createSidebarSortingStrategy({
-      items,
-      settledOrder: ["s1", "a1"],
-      settledExpanded: true,
-    });
-    const offsetOf = (id: string) => {
-      const index = items.findIndex((item) => sidebarListItemId(item) === id);
-      return strategy({
-        rects,
-        index,
-        activeIndex: 3,
-        overIndex: items.length - 1,
-        activeNodeRect: rects[3]!,
+    const indexOf = (id: string) => items.findIndex((item) => sidebarListItemId(item) === id);
+    const offsets = (active: string, over: string) => {
+      const strategy = createSidebarSortingStrategy({
+        items,
+        settledOrder: ["s1", active],
+        settledExpanded: true,
       });
+      return (id: string) =>
+        strategy({
+          rects,
+          index: indexOf(id),
+          activeIndex: indexOf(active),
+          overIndex: indexOf(over),
+          activeNodeRect: rects[indexOf(active)]!,
+        })?.y;
     };
-    const band = offsetOf(PRIVATE_BAND_ID);
-    expect(band?.scaleY).toBe(1);
-    expect(band?.y).toBe(offsetOf("a2")?.y);
-    expect(band?.y).toBe(offsetOf(sidebarMarkerId("settled-header"))?.y);
-    expect(band?.y).toBeLessThan(0);
+
+    const settling = offsets("a1", "s1");
+    expect(settling(BAND)).toBeLessThan(0);
+    expect(settling("home")).toBe(settling(BAND));
+    expect(settling(PRIVATE_END_ID)).toBe(settling(BAND));
+
+    const toWork = offsets("home", "a2");
+    expect(toWork("a2")! - toWork("a1")!).toBe(83);
+    expect(toWork(BAND)).toBe(toWork("a2"));
+    expect(toWork(PRIVATE_END_ID)).toBe(toWork("a1"));
   });
 });

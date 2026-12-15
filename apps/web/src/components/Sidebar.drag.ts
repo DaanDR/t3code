@@ -4,6 +4,7 @@ import {
   resolveSidebarDropTarget,
   sidebarListItemId,
   sidebarMarkerId,
+  sidebarPrivateRange,
   type SidebarListItem,
   type SidebarListMarker,
   type SidebarSection,
@@ -30,12 +31,9 @@ const isShelfHeader = (item: SidebarListItem | undefined) =>
     item.marker === "snoozed-header" ||
     item.marker === "settled-header");
 
-const isPrivateBand = (item: SidebarListItem) =>
-  item.kind === "marker" && item.marker === "private-band";
-
 const endsSection = (item: SidebarListItem) =>
-  isPrivateBand(item) ||
-  (item.kind === "marker" && (item.marker === "pinned-divider" || isShelfHeader(item)));
+  item.kind === "marker" &&
+  (item.marker === "pinned-divider" || item.marker === "private-band" || isShelfHeader(item));
 
 /**
  * The row a dragged group is over. A heading and its member rows move as one block, which can be
@@ -120,7 +118,8 @@ export function createSidebarCollisionDetection(
   const shelf = items?.findIndex(isShelfHeader) ?? -1;
   const shelfId = items && shelf >= 0 ? sidebarListItemId(items[shelf]!) : null;
   const settledId = sidebarMarkerId("settled-header");
-  const band = items?.findIndex(isPrivateBand) ?? -1;
+  const sides = sidebarPrivateRange(items ?? []);
+  const privateEndId = sidebarMarkerId("private-end");
   let previousY = activationY;
   let previousTop: number | undefined;
   let section: "pinned" | "active" | undefined;
@@ -146,7 +145,10 @@ export function createSidebarCollisionDetection(
     if (items && source?.kind === "group")
       return [{ id: groupDragOver(items, source, args, valid) }];
     if (items && pointer && boundary && source && divider >= 0) {
-      section ??= source.section === "pinned" ? "pinned" : "active";
+      const sourceIndex = items.indexOf(source);
+      const fromPrivate = sourceIndex > sides.start && sourceIndex < sides.end;
+      const fromPinned = source.section === "pinned" && !fromPrivate;
+      section ??= fromPinned ? "pinned" : "active";
       // Scroll moves the pointer through the list too. Opening a gap moves only the label.
       const top = rects.get(sidebarMarkerId("pinned-header"))?.top ?? 0;
       const delta = pointer.y - (previousY ?? pointer.y) - (top - (previousTop ?? top));
@@ -156,8 +158,17 @@ export function createSidebarCollisionDetection(
       else if (delta > 0 && pointer.y >= boundary.top) section = "active";
 
       const shelfTop = shelfId === null ? undefined : liveTop(shelfId);
+      const privateTop = sides.start < 0 ? undefined : liveTop(sidebarMarkerId("private-band"));
+      // Private runs from its heading down to the shelves, past its last row.
+      if (
+        privateTop !== undefined &&
+        shelfTop !== undefined &&
+        pointer.y >= privateTop &&
+        pointer.y < shelfTop
+      )
+        return [{ id: valid(privateEndId) ? privateEndId : active.id }];
       // The divider itself is a slot on the far side of the source.
-      const firstActive = divider + (source.section === "pinned" ? 0 : 1);
+      const firstActive = divider + (fromPinned ? 0 : 1);
       const from = section === "pinned" ? 0 : firstActive;
       const fromShelf = source.section === "settled" || source.section === "snoozed";
       const to = section === "pinned" ? firstActive : shelf + (fromShelf ? 1 : 0);
@@ -165,12 +176,13 @@ export function createSidebarCollisionDetection(
         const y = collisionRect.top + collisionRect.height / 2;
         let distance = Infinity;
         for (let i = from; i < to; i++) {
-          // Over the private threads, the last slot above them stays the nearest.
-          if (i === band) break;
+          // For a row from below, the private heading is the slot after the last Active row.
+          const atPrivate = i === sides.start;
+          if (atPrivate ? sourceIndex < i : sides.start >= 0 && i > sides.start) break;
           const id = sidebarListItemId(items[i]!);
           const rect = rects.get(id);
           if (!rect) continue;
-          const next = Math.abs(rect.top + rect.height / 2 - y);
+          const next = Math.abs(rect.top + (atPrivate ? 0 : rect.height / 2) - y);
           if (next > distance) break;
           nearest = id;
           distance = next;
@@ -235,6 +247,8 @@ export function createSidebarSortingStrategy(input: {
     let cardHeight = input.cardHeight;
     let slimHeight = input.slimHeight;
     let headerScale: number | undefined;
+    const sides = sidebarPrivateRange(items);
+    const privateRows: Row[] = [];
     for (const [index, item] of items.entries()) {
       if (item.kind === "marker") {
         if (isShelfHeader(item)) {
@@ -264,7 +278,8 @@ export function createSidebarSortingStrategy(input: {
             other.group === item.group &&
             other.section === item.section,
         );
-      if (!block.includes(item) && !emptied) groups[item.section].push(item);
+      if (!block.includes(item) && !emptied)
+        (index > sides.start && index < sides.end ? privateRows : groups[item.section]).push(item);
     }
     const scale =
       slimHeight !== undefined ? slimHeight / 36 : (headerScale ?? (cardHeight ?? 82) / 82);
@@ -313,7 +328,11 @@ export function createSidebarSortingStrategy(input: {
     projected.push(...groups.pinned);
     marker("pinned-divider");
     section("active");
-    if (items.some(isPrivateBand)) marker("private-band");
+    if (sides.start >= 0) {
+      marker("private-band");
+      projected.push(...privateRows);
+      marker("private-end");
+    }
     if (items.some((item) => item.kind === "marker" && item.marker === "working-header")) {
       marker("working-header");
       projected.push(...groups.working);

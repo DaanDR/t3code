@@ -233,6 +233,7 @@ import {
   resolveScopedNewThreadProjectRef,
   shouldNavigateAfterThreadPark,
   sidebarListItemId,
+  sidebarPrivateRange,
   sidebarThreadKeyAtY,
   useSnoozeWakeClock,
   threadShortcutContext,
@@ -319,11 +320,12 @@ import {
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
 import {
-  SidebarPrivateBand,
+  SidebarPrivateEnd,
+  SidebarPrivateHeading,
   SidebarWorkHeading,
-  usePrivateProjectKeys,
+  useSidebarSides,
 } from "./sidebar/SidebarSides";
-import { splitPrivateListItems, splitPrivateThreads } from "./sidebar/sidebarSides.logic";
+import { PRIVATE_END_ID, splitPrivateThreads } from "./sidebar/sidebarSides.logic";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -640,8 +642,8 @@ function useSidebarThreads(input: {
     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
   // Folders already separate the projects.
-  const privateProjectKeys = usePrivateProjectKeys(folderGroups === null);
-  const partition = splitPrivateThreads(mixedPartition, privateProjectKeys);
+  const { sides, setThreadSide } = useSidebarSides(folderGroups === null);
+  const partition = splitPrivateThreads(mixedPartition, sides);
   const { privatePinnedThreads, privateActiveThreads } = partition;
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
@@ -732,6 +734,9 @@ function useSidebarThreads(input: {
   return {
     ...partition,
     workingShelfEnabled,
+    hasSides: sides !== null,
+    setThreadSide,
+    privateKeys: new Set([...privatePinnedThreads, ...privateActiveThreads].map(threadShellKey)),
     threads,
     mixedActiveThreads: mixedPartition.activeThreads,
     searchableThreads:
@@ -1222,6 +1227,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     readonly targetSection: SidebarSection | null;
     /** The group the dragged thread would join or stay in. */
     readonly targetGroup: string | null;
+    readonly targetPrivate: boolean;
     readonly contextDrag: boolean;
     /** The pointer is on a project folder the thread can move to. */
     readonly overFolder: boolean;
@@ -1524,6 +1530,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     privatePinnedThreads,
     privateActiveThreads,
     mixedActiveThreads,
+    hasSides,
+    setThreadSide,
+    privateKeys,
     workingThreads,
     snoozedThreads,
     settledThreads,
@@ -2500,7 +2509,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ? {
             viewport,
             top: viewport.scrollTop,
-            labelHeight: labelHeight * (activeSection === "pinned" ? 1 : 2),
+            labelHeight:
+              labelHeight * (activeSection === "pinned" && !privateKeys.has(activeKey) ? 1 : 2),
             outside: false,
           }
         : null;
@@ -2566,6 +2576,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       activeSection,
       targetSection: activeSection,
       targetGroup: outlines.get(activeKey)?.group.id ?? null,
+      targetPrivate: false,
       contextDrag: false,
       overFolder: false,
       // Two labels, the hints, and a slim row turning into a card, less the space above the shelves
@@ -2587,7 +2598,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
   const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
-  const hasPrivateThreads = privatePinnedThreads.length + privateActiveThreads.length > 0;
+  const hasPrivateThreads = privateKeys.size > 0;
+  const hasWorkThreads = pinnedThreads.length + activeThreads.length > 0;
   // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
   const canShowEmptyState =
     showThreadList &&
@@ -2662,10 +2674,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const activeRows = rowsOf(activeThreads, "active");
     items.push({ kind: "marker", marker: "active-placeholder" });
     items.push(...activeRows);
-    if (hasPrivateThreads) {
+    // Private shows while it is empty too, so a thread can be dropped there.
+    if (hasSides && (hasPrivateThreads || hasWorkThreads)) {
       items.push({ kind: "marker", marker: "private-band" });
       items.push(...rowsOf(privatePinnedThreads, "pinned"));
       items.push(...rowsOf(privateActiveThreads, "active"));
+      items.push({ kind: "marker", marker: "private-end" });
     }
     if (workingThreads.length > 0) {
       items.push({ kind: "marker", marker: "working-header" });
@@ -2698,14 +2712,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     .join("\n");
   const [sidebarListItemsState, setSidebarListItems] = useState(sidebarListItemsFresh);
   const [sidebarListItemsKeyState, setSidebarListItemsKeyState] = useState(sidebarListItemsKey);
-  let allListItems = sidebarListItemsState;
+  let sidebarListItems = sidebarListItemsState;
   if (sidebarListItemsKeyState !== sidebarListItemsKey) {
     setSidebarListItemsKeyState(sidebarListItemsKey);
     setSidebarListItems(sidebarListItemsFresh);
     // Update the local list too; threadByKey already omits rows moved into collapsed shelves.
-    allListItems = sidebarListItemsFresh;
+    sidebarListItems = sidebarListItemsFresh;
   }
-  const { sidebarListItems, privateListItems } = splitPrivateListItems(allListItems);
   // Nothing below Pinned takes a drop between folders, and the sorting strategy has no place for
   // folder headers, so those rows stay out of it.
   const sortableListItems =
@@ -2761,12 +2774,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : null;
     const targetSection = target?.section ?? null;
     const targetGroup = target?.group ?? null;
+    const targetPrivate = event.over?.id === PRIVATE_END_ID;
     setDragState((current) =>
       current === null ||
       current.activeKey !== String(event.active.id) ||
-      (current.targetSection === targetSection && current.targetGroup === targetGroup)
+      (current.targetSection === targetSection &&
+        current.targetGroup === targetGroup &&
+        current.targetPrivate === targetPrivate)
         ? current
-        : { ...current, targetSection, targetGroup },
+        : { ...current, targetSection, targetGroup, targetPrivate },
     );
   };
 
@@ -2793,8 +2809,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const draggedKey = dragState?.activeKey;
   const dragActivationY = dragState?.activationY;
   // What dropping the dragged row on `overId` does. Null when the drop changes nothing.
-  const planDrop = (activeKey: string, overId: string) => {
-    const target = resolveSidebarDropTarget(sidebarListItems, activeKey, overId);
+  const planDrop = (activeKey: string, overId: string, items = sidebarListItems) => {
+    const target = resolveSidebarDropTarget(items, activeKey, overId);
     if (target === null) return null;
     const outline = groupOutlines.get(activeKey);
     const listed = outline?.section ?? sectionByThreadKey.get(activeKey);
@@ -2884,17 +2900,61 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     return { target, thread, source, group, plan };
   };
+  // What dropping the dragged row on Private does. A pinned or active thread keeps its place in the
+  // order; one from a shelf first returns to the end of Active.
+  const planPrivateDrop = (activeKey: string) => {
+    const thread = threadByKey.get(activeKey);
+    const listed = sectionByThreadKey.get(activeKey);
+    if (thread === undefined || privateKeys.has(activeKey)) return null;
+    if (listed === "pinned" || listed === "active") {
+      const leavesGroup = thread.group != null;
+      return leavesGroup && !reorderableKeys.has(activeKey)
+        ? null
+        : { kind: "side" as const, thread, leavesGroup };
+    }
+    // It comes back with its group, and the group decides the side.
+    if (thread.group != null) return null;
+    const { start, end } = sidebarPrivateRange(sidebarListItems);
+    const shelf = sidebarListItems[end + 1];
+    const planned =
+      shelf &&
+      planDrop(activeKey, sidebarListItemId(shelf), [
+        ...sidebarListItems.slice(0, start),
+        ...sidebarListItems.slice(end + 1),
+      ]);
+    return planned ? { kind: "return" as const, planned } : null;
+  };
   const dndCollisionDetection =
     draggedKey === undefined
       ? createSidebarCollisionDetection(() => true)
-      : createSidebarCollisionDetection((id) => planDrop(draggedKey, id) !== null, {
-          items: sidebarListItems,
-          activationY: dragActivationY ?? null,
-        });
+      : createSidebarCollisionDetection(
+          (id) =>
+            (id === PRIVATE_END_ID ? planPrivateDrop(draggedKey) : planDrop(draggedKey, id)) !==
+            null,
+          {
+            items: sidebarListItems,
+            activationY: dragActivationY ?? null,
+          },
+        );
   const handleThreadDragEnd = (event: DragEndEvent) => {
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
     const overId = event.collisions?.[0]?.id ?? event.over?.id;
-    const planned = overId === undefined ? null : planDrop(String(event.active.id), String(overId));
+    const privateDrop =
+      overId === PRIVATE_END_ID ? planPrivateDrop(String(event.active.id)) : undefined;
+    if (privateDrop?.kind === "side") {
+      const { thread, leavesGroup } = privateDrop;
+      if (leavesGroup && !checkThreadOperations([thread], undefined, messages)) return;
+      setThreadSide(thread, "private");
+      // A group lists on one side only, so its member leaves it to cross over.
+      if (leavesGroup) void setThreadGroups([{ thread, group: null }]);
+      return;
+    }
+    const planned =
+      overId === undefined
+        ? null
+        : privateDrop === undefined
+          ? planDrop(String(event.active.id), String(overId))
+          : (privateDrop?.planned ?? null);
     if (planned === null) return;
     const { plan, target, thread: activeThread, group } = planned;
     const activeKey = threadShellKey(activeThread);
@@ -2920,6 +2980,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
     )
       return;
+    // A thread that stays in its group keeps its side, since the whole group lists on one side.
+    if (
+      target.section !== "settled" &&
+      !groupOutlines.has(String(event.active.id)) &&
+      (group !== undefined || activeThread.group == null)
+    ) {
+      // The held order below must already count the thread on its new side.
+      setThreadSide(activeThread, privateDrop ? "private" : "work");
+    }
+    const order =
+      plan.kind === "settle"
+        ? null
+        : plan.kind !== "none"
+          ? plan.order
+          : target.section === "pinned"
+            ? target.pinnedOrder
+            : target.activeOrder;
+    // The held order compares with the Work rows, so it leaves out a thread that lands in Private.
+    const held = (key: string) => !privateDrop || key !== activeKey;
     const drop = {
       key: activeKey,
       sourceSection: planned.source,
@@ -2929,20 +3008,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         plan.kind === "pin" ||
         plan.kind === "settle" ||
         (plan.kind === "move-active" && plan.unsnooze),
-      order:
-        plan.kind === "settle"
-          ? null
-          : plan.kind !== "none"
-            ? plan.order
-            : target.section === "pinned"
-              ? target.pinnedOrder
-              : target.activeOrder,
+      order: order && order.filter(held),
       // Stored keys, not sort keys: an unpinned row gaining its implied key is not a foreign write.
       keysAtDrop:
         target.section === "active"
           ? new Map([...threadByKey].map(([key, thread]) => [key, thread.activeOrderKey ?? null]))
           : pinnedKeysById,
-      assignedKeys: new Map(assignments.map(({ id, orderKey }) => [id, orderKey])),
+      assignedKeys: new Map(
+        assignments.filter(({ id }) => held(id)).map(({ id, orderKey }) => [id, orderKey]),
+      ),
       ...(group ? { group } : {}),
     };
     setOptimisticDrop(drop);
@@ -3918,7 +3992,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           dragState !== null &&
             !isContextDrag &&
             !groupOutlines.has(dragState.activeKey) &&
-            (dragState.activeSection === "pinned"
+            (dragState.activeSection === "pinned" && !privateKeys.has(dragState.activeKey)
               ? "min-h-[calc(100%+1.5rem)]"
               : "min-h-[calc(100%+3rem)]"),
         )}
@@ -4335,9 +4409,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onFileDropDraft={handleFileDrop}
                       />,
                     ];
-                    // Private rows render first, then move into their band below the work rows.
-                    let privateRows: ReactNode[] = [];
-                    for (const item of [...privateListItems, ...sidebarListItems]) {
+                    const privateRange = sidebarPrivateRange(sidebarListItems);
+                    for (const [itemIndex, item] of sidebarListItems.entries()) {
                       if (item.kind === "group") {
                         const outline = groupOutlines.get(item.key);
                         if (!outline) continue;
@@ -4359,7 +4432,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             contextDrag={rowsAtRest}
                             draggable={
                               (item.section === "pinned" || item.section === "active") &&
-                              !privateListItems.includes(item) &&
+                              !(itemIndex > privateRange.start && itemIndex < privateRange.end) &&
                               optimisticDrop === null
                             }
                             timestampFormat={timestampFormat}
@@ -4488,19 +4561,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       switch (item.marker) {
                         case "private-band":
                           items.push(
-                            <SidebarPrivateBand key="private-band">
-                              {privateRows}
-                            </SidebarPrivateBand>,
+                            <SidebarPrivateHeading
+                              key="private-band"
+                              isDropTarget={!isContextDrag && dragState?.targetPrivate === true}
+                            />,
                           );
                           break;
+                        case "private-end":
+                          items.push(<SidebarPrivateEnd key="private-end" />);
+                          break;
                         case "pinned-header":
-                          privateRows = items.splice(1);
-                          if (
-                            privateRows.length > 0 &&
-                            pinnedThreads.length + activeThreads.length > 0
-                          ) {
+                          if (hasSides && hasWorkThreads)
                             items.push(<SidebarWorkHeading key="work-heading" />);
-                          }
                           items.push(
                             <SidebarDragBoundary
                               key="pinned-header"
