@@ -7,11 +7,11 @@ export interface MyWorkReviewThread {
   readonly environmentId: string;
   readonly threadId: string;
   readonly draftId: string;
-  readonly kind: "review" | "swarm" | "combined";
+  readonly kind: "review" | "swarm" | "combined" | "recheck";
   readonly startedAt: string;
 }
 
-/** One review and one swarm thread can run for the same pull request. */
+/** One thread of each kind can run for the same pull request. */
 export function reviewThreadKey(kind: MyWorkReviewThread["kind"], url: string): string {
   return `${kind}:${url}`;
 }

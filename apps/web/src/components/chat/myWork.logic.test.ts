@@ -374,7 +374,7 @@ describe("pull requests the viewer already reviewed", () => {
         activity({ reviewers: ["Viewer"], commits: ["2026-01-11T10:00:00Z"] }),
         "viewer",
       ),
-    ).toEqual({ reviewedAt: null, newCommitsSince: false });
+    ).toEqual({ reviewedAt: null, newCommitsSince: false, openedThreads: 0 });
   });
 
   it("takes the latest review or line comment and compares commits with it", () => {
@@ -390,10 +390,56 @@ describe("pull requests the viewer already reviewed", () => {
     expect(viewerReviewOf(reviewed, "viewer")).toEqual({
       reviewedAt: "2026-01-10T10:00:00Z",
       newCommitsSince: false,
+      openedThreads: 1,
     });
     expect(
       viewerReviewOf({ ...reviewed, commits: [commit("2026-01-10T11:00:00Z")] }, "viewer"),
-    ).toEqual({ reviewedAt: "2026-01-10T10:00:00Z", newCommitsSince: true });
+    ).toEqual({ reviewedAt: "2026-01-10T10:00:00Z", newCommitsSince: true, openedThreads: 1 });
+  });
+
+  it("does not take an open request for a review, but still sees earlier comments", () => {
+    expect(viewerReviewOf(activity({ reviewers: ["viewer"] }), "viewer", true)).toBeNull();
+    expect(
+      viewerReviewOf(
+        activity({
+          reviewers: ["viewer"],
+          lines: [threadComment("viewer", "2026-01-10T10:00:00Z")],
+          commits: ["2026-01-10T11:00:00Z"],
+        }),
+        "viewer",
+        true,
+      ),
+    ).toEqual({ reviewedAt: "2026-01-10T10:00:00Z", newCommitsSince: true, openedThreads: 1 });
+  });
+
+  it("does not count a thread the viewer only replied in", () => {
+    expect(
+      viewerReviewOf(
+        activity({
+          lines: [
+            threadComment("alice", "2026-01-10T09:00:00Z"),
+            threadComment("viewer", "2026-01-10T10:00:00Z"),
+          ],
+        }),
+        "viewer",
+      )?.openedThreads,
+    ).toBe(0);
+  });
+
+  it("keeps a pull request reviewed from the card without a sprint ticket", () => {
+    const outside = pr({ number: 7, authorLogin: "alice" });
+    const numbersWith = (reviewedUrls: ReadonlySet<string>) =>
+      deriveMyWorkSections({
+        config,
+        sprint: sprint([]),
+        authored: [],
+        reviewing: [],
+        team: [outside],
+        viewerLogin: "me",
+        reviewedUrls,
+      }).toReview.length;
+    expect(numbersWith(new Set())).toBe(0);
+    expect(numbersWith(new Set([outside.url]))).toBe(1);
   });
 
   it("folds reviewed rows, keeps requested ones and flags new commits", () => {
@@ -405,9 +451,9 @@ describe("pull requests the viewer already reviewed", () => {
     });
     const urlOf = (number: number) => pr({ number }).url;
     const reviews = new Map<string, ViewerReview>([
-      [urlOf(1), { reviewedAt: "2026-01-10T10:00:00Z", newCommitsSince: false }],
-      [urlOf(2), { reviewedAt: "2026-01-10T10:00:00Z", newCommitsSince: true }],
-      [urlOf(3), { reviewedAt: null, newCommitsSince: false }],
+      [urlOf(1), { reviewedAt: "2026-01-10T10:00:00Z", newCommitsSince: false, openedThreads: 0 }],
+      [urlOf(2), { reviewedAt: "2026-01-10T10:00:00Z", newCommitsSince: true, openedThreads: 0 }],
+      [urlOf(3), { reviewedAt: null, newCommitsSince: false, openedThreads: 0 }],
     ]);
     const { toReview, reviewedByYou } = partitionReviewedRows(
       [row(1), row(2), row(3, true), row(4)],

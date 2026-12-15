@@ -20,8 +20,15 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
-import { ChevronRightIcon, PlayIcon, RefreshCwIcon, UsersIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useState, type MouseEvent, type ReactNode } from "react";
+import { ChevronRightIcon, ListChecksIcon, PlayIcon, RefreshCwIcon, UsersIcon } from "lucide-react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 
 import { useOpenLink } from "../../browser/useOpenLink";
 import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
@@ -114,7 +121,18 @@ interface ReviewedCandidate {
   readonly repository: string;
   readonly number: number;
   readonly url: string;
+  readonly requested: boolean;
 }
+
+const activityAtomOf = (environmentId: EnvironmentId, candidate: ReviewedCandidate) =>
+  pullRequestEnvironment.activity({
+    environmentId,
+    input: {
+      projectId: candidate.projectId as ProjectId,
+      repository: candidate.repository,
+      number: candidate.number,
+    },
+  });
 
 const NO_VIEWER_REVIEWS: ReadonlyMap<string, ViewerReview> = new Map();
 const noViewerReviewsAtom = Atom.make(NO_VIEWER_REVIEWS);
@@ -131,19 +149,11 @@ const viewerReviewsAtom = Atom.family((key: string) => {
     for (const candidate of candidates) {
       // Loading or failed activity counts as not reviewed, so the row stays in to review.
       const activity = AsyncResult.getOrElse(
-        get(
-          pullRequestEnvironment.activity({
-            environmentId,
-            input: {
-              projectId: candidate.projectId as ProjectId,
-              repository: candidate.repository,
-              number: candidate.number,
-            },
-          }),
-        ),
+        get(activityAtomOf(environmentId, candidate)),
         () => null,
       );
-      const review = activity === null ? null : viewerReviewOf(activity, viewer);
+      const review =
+        activity === null ? null : viewerReviewOf(activity, viewer, candidate.requested);
       if (review !== null) reviews.set(candidate.url, review);
     }
     return reviews as ReadonlyMap<string, ViewerReview>;
@@ -154,19 +164,41 @@ function useViewerReviews(
   environmentId: EnvironmentId,
   viewer: string | null,
   rows: ReadonlyArray<MyWorkRow>,
+  refreshKey: number,
 ): ReadonlyMap<string, ViewerReview> {
   const candidates = rows.flatMap((row): ReadonlyArray<ReviewedCandidate> =>
-    row.kind === "review" && !row.requested
+    row.kind === "review"
       ? [
           {
             projectId: row.pr.projectId,
             repository: row.pr.repository,
             number: row.pr.number,
             url: row.pr.url,
+            requested: row.requested,
           },
         ]
       : [],
   );
+  const updatedAtByUrl = new Map(
+    rows.flatMap((row) => (row.kind === "review" ? [[row.pr.url, row.pr.updatedAt]] : [])),
+  );
+  const seen = useRef({ refreshKey, updatedAtByUrl });
+  const rereadActivity = useEffectEvent((_version: string) => {
+    const previous = seen.current;
+    seen.current = { refreshKey, updatedAtByUrl };
+    for (const candidate of candidates) {
+      const before = previous.updatedAtByUrl.get(candidate.url);
+      const changed = before !== undefined && before !== updatedAtByUrl.get(candidate.url);
+      if (changed || previous.refreshKey !== refreshKey) {
+        appAtomRegistry.refresh(activityAtomOf(environmentId, candidate));
+      }
+    }
+  });
+  const version = JSON.stringify([refreshKey, ...updatedAtByUrl]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-reads reviews and commits from the host when a pull request changed or the card refreshes
+  useEffect(() => {
+    rereadActivity(version);
+  }, [version]);
   return useAtomValue(
     viewer === null || candidates.length === 0
       ? noViewerReviewsAtom
@@ -203,6 +235,7 @@ interface CardContext {
   ) => Promise<{ threadId: ThreadId; draftId: DraftId | null } | null>;
   /** Bumped by the card's refresh, so rows re-read what they load themselves. */
   readonly refreshKey: number;
+  readonly viewerReviews: ReadonlyMap<string, ViewerReview>;
 }
 
 function MyWorkCard(props: {
@@ -421,6 +454,10 @@ function MyWorkCard(props: {
     return { threadId, draftId: null };
   };
 
+  const reviewThreadsByUrl = useMyWorkStore((state) => state.reviewThreadsByUrl);
+  const reviewedUrls = new Set(
+    Object.entries(reviewThreadsByUrl).map(([key, thread]) => key.slice(thread.kind.length + 1)),
+  );
   const sections = deriveMyWorkSections({
     config,
     sprint: sprintFile,
@@ -428,8 +465,9 @@ function MyWorkCard(props: {
     reviewing: (reviewingQuery.data?.entries ?? []).map(toMyWorkPullRequest),
     team: (teamQuery.data?.entries ?? []).map(toMyWorkPullRequest),
     viewerLogin,
+    reviewedUrls,
   });
-  const viewerReviews = useViewerReviews(environmentId, viewerLogin, sections.toReview);
+  const viewerReviews = useViewerReviews(environmentId, viewerLogin, sections.toReview, refreshKey);
   const { toReview, reviewedByYou } = partitionReviewedRows(sections.toReview, viewerReviews);
   const stale = isSprintStale(sprintFile, nowMs, config.staleAfterMinutes);
   const context: CardContext = {
@@ -442,6 +480,7 @@ function MyWorkCard(props: {
     launch,
     launchAndSend,
     refreshKey,
+    viewerReviews,
   };
   const sprintEnd = formatSprintEnd(sprintFile?.sprint.endDate);
   const refreshAll = () => {
@@ -933,7 +972,7 @@ function PullRequestRow(props: {
 
 const ChainLink = () => <span className="opacity-50">→</span>;
 
-const REVIEW_KINDS: ReadonlyArray<ReviewKind> = ["combined", "review", "swarm"];
+const REVIEW_KINDS: ReadonlyArray<ReviewKind> = ["combined", "review", "swarm", "recheck"];
 
 function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context: CardContext }) {
   const { row, context } = props;
@@ -950,17 +989,21 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
   const combinedThread = useMyWorkStore(
     (state) => state.reviewThreadsByUrl[reviewThreadKey("combined", pr.url)] ?? null,
   );
-  const remembered = { review: reviewThread, swarm: swarmThread, combined: combinedThread };
-  const combinedPrompt = context.config.prompts.combined;
+  const recheckThread = useMyWorkStore(
+    (state) => state.reviewThreadsByUrl[reviewThreadKey("recheck", pr.url)] ?? null,
+  );
+  const remembered = {
+    review: reviewThread,
+    swarm: swarmThread,
+    combined: combinedThread,
+    recheck: recheckThread,
+  };
+  const { prompts } = context.config;
+  const combinedPrompt = prompts.combined;
   const [starting, setStarting] = useState<ReviewKind | null>(null);
   const start = async (kind: ReviewKind) => {
     if (starting !== null) return;
-    const template =
-      kind === "combined"
-        ? combinedPrompt
-        : kind === "review"
-          ? context.config.prompts.review
-          : context.config.prompts.swarm;
+    const template = prompts[kind];
     if (template === undefined) return;
     setStarting(kind);
     const started = await context
@@ -1000,6 +1043,13 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
   const latestStatus = useReviewStatus(latest, context.nowMs);
   const reviewStatus = useReviewStatus(remembered.review, context.nowMs);
   const combinedStatus = useReviewStatus(remembered.combined, context.nowMs);
+  const recheckStatus = useReviewStatus(remembered.recheck, context.nowMs);
+  const viewerReview = context.viewerReviews.get(pr.url);
+  const canRecheck = prompts.recheck !== undefined && (viewerReview?.openedThreads ?? 0) > 0;
+  const recheckFirst =
+    canRecheck &&
+    viewerReview?.newCommitsSince === true &&
+    (remembered.recheck === null || recheckStatus === "gone");
   const author = pr.authorName ?? pr.authorLogin;
   const ticket = row.tickets[0];
   return (
@@ -1047,7 +1097,7 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
         </>
       }
       extra={
-        remembered.review || remembered.swarm || remembered.combined ? (
+        REVIEW_KINDS.some((kind) => remembered[kind] !== null) ? (
           <div className="mt-1 flex flex-col gap-0.5 ps-0.5">
             {REVIEW_KINDS.map((kind) => {
               const thread = remembered[kind];
@@ -1067,31 +1117,45 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
       }
       actions={
         context.project !== null ? (
-          combinedPrompt !== undefined ? (
-            <ActionButton
-              primary={remembered.combined === null || combinedStatus === "gone"}
-              disabled={starting !== null}
-              onClick={() => void start("combined")}
-            >
-              <PlayIcon className="size-2.5" aria-hidden />
-              {starting === "combined" ? gt`Starting…` : gt`Review`}
-            </ActionButton>
-          ) : (
-            <>
+          <>
+            {canRecheck ? (
               <ActionButton
-                primary={remembered.review === null || reviewStatus === "gone"}
+                primary={recheckFirst}
                 disabled={starting !== null}
-                onClick={() => void start("review")}
+                onClick={() => void start("recheck")}
+              >
+                <ListChecksIcon className="size-2.5" aria-hidden />
+                {starting === "recheck" ? gt`Starting…` : gt`Check fixes`}
+              </ActionButton>
+            ) : null}
+            {combinedPrompt !== undefined ? (
+              <ActionButton
+                primary={
+                  !recheckFirst && (remembered.combined === null || combinedStatus === "gone")
+                }
+                disabled={starting !== null}
+                onClick={() => void start("combined")}
               >
                 <PlayIcon className="size-2.5" aria-hidden />
-                {starting === "review" ? gt`Starting…` : gt`Review`}
+                {starting === "combined" ? gt`Starting…` : gt`Review`}
               </ActionButton>
-              <ActionButton disabled={starting !== null} onClick={() => void start("swarm")}>
-                <UsersIcon className="size-2.5" aria-hidden />
-                {starting === "swarm" ? gt`Starting…` : gt`Gemini swarm`}
-              </ActionButton>
-            </>
-          )
+            ) : (
+              <>
+                <ActionButton
+                  primary={!recheckFirst && (remembered.review === null || reviewStatus === "gone")}
+                  disabled={starting !== null}
+                  onClick={() => void start("review")}
+                >
+                  <PlayIcon className="size-2.5" aria-hidden />
+                  {starting === "review" ? gt`Starting…` : gt`Review`}
+                </ActionButton>
+                <ActionButton disabled={starting !== null} onClick={() => void start("swarm")}>
+                  <UsersIcon className="size-2.5" aria-hidden />
+                  {starting === "swarm" ? gt`Starting…` : gt`Gemini swarm`}
+                </ActionButton>
+              </>
+            )}
+          </>
         ) : null
       }
     />
@@ -1144,12 +1208,20 @@ function ReviewRunLine(props: {
   const file = resultQuery.data;
   const parsed = file && file.exists !== false ? parseReviewResult(file.contents) : null;
   const result = resultBelongsToRun(parsed, thread.startedAt) ? parsed : null;
-  const label = kind === "combined" ? gt`Review` : kind === "review" ? gt`Claude` : gt`Swarm`;
+  const labels: Record<ReviewKind, string> = {
+    combined: gt`Review`,
+    review: gt`Claude`,
+    swarm: gt`Swarm`,
+    recheck: gt`Fixes`,
+  };
+  const label = labels[kind];
+  const resultText = (count: number) => {
+    if (kind === "recheck") return count === 0 ? gt`all fixed` : gt`${{ count }} still open`;
+    return count === 1 ? gt`1 finding` : gt`${{ count }} findings`;
+  };
   const state =
     result !== null
-      ? result.findings === 1
-        ? gt`1 finding`
-        : gt`${{ count: result.findings }} findings`
+      ? resultText(result.findings)
       : status === "running"
         ? gt`running`
         : status === "done"

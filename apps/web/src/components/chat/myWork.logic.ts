@@ -22,6 +22,7 @@ const MyWorkConfigSchema = Schema.Struct({
     review: Schema.NonEmptyString,
     swarm: Schema.NonEmptyString,
     combined: Schema.optional(Schema.NonEmptyString),
+    recheck: Schema.optional(Schema.NonEmptyString),
     fix: Schema.NonEmptyString,
   }),
 });
@@ -160,6 +161,8 @@ export function deriveMyWorkSections(input: {
   readonly team?: ReadonlyArray<MyWorkPullRequest>;
   /** The signed-in login on the host, so the viewer's own pull requests never count as team work. */
   readonly viewerLogin?: string | null;
+  /** Pull requests a review was started on from the card, kept whatever their ticket. */
+  readonly reviewedUrls?: ReadonlySet<string>;
 }): MyWorkSections {
   const tickets = input.sprint?.tickets ?? [];
   const ticketByKey = new Map(tickets.map((ticket) => [ticket.key.toUpperCase(), ticket]));
@@ -200,7 +203,8 @@ export function deriveMyWorkSections(input: {
     .filter(
       (candidate) =>
         candidate.requested ||
-        (candidate.pr.reviewDecision !== "approved" && candidate.tickets.length > 0),
+        (candidate.pr.reviewDecision !== "approved" &&
+          (candidate.tickets.length > 0 || input.reviewedUrls?.has(candidate.pr.url) === true)),
     )
     .sort((a, b) => Number(b.requested) - Number(a.requested) || newestFirst(a.pr, b.pr))
     .map((candidate) => ({ kind: "review", ...candidate }));
@@ -259,12 +263,15 @@ export function deriveMyWorkSections(input: {
 export interface ViewerReview {
   readonly reviewedAt: string | null;
   readonly newCommitsSince: boolean;
+  /** Review threads the viewer opened, so there is something to check fixes for. */
+  readonly openedThreads: number;
 }
 
 /** Null when the viewer has not reviewed; a bodyless review only shows in `reviewers`. */
 export function viewerReviewOf(
   activity: Pick<PullRequestActivity, "reviewers" | "comments" | "reviewThreads" | "commits">,
   viewerLogin: string,
+  requested = false,
 ): ViewerReview | null {
   const viewer = viewerLogin.toLowerCase();
   const isViewer = (login: string | undefined) => login?.toLowerCase() === viewer;
@@ -278,7 +285,9 @@ export function viewerReviewOf(
         .map((comment) => comment.createdAt),
     ),
   ];
-  const listed = (activity.reviewers ?? []).some((reviewer) => isViewer(reviewer.login));
+  // `reviewers` also names people who are only requested, so it proves nothing while a request is open.
+  const listed =
+    !requested && (activity.reviewers ?? []).some((reviewer) => isViewer(reviewer.login));
   if (!listed && stamps.length === 0) return null;
   const reviewedAt = stamps.reduce<string | null>(
     (latest, stamp) => (latest === null || Date.parse(stamp) > Date.parse(latest) ? stamp : latest),
@@ -290,6 +299,9 @@ export function viewerReviewOf(
     newCommitsSince:
       reviewedMs !== null &&
       activity.commits.some((commit) => Date.parse(commit.committedDate) > reviewedMs),
+    openedThreads: activity.reviewThreads.filter((thread) =>
+      isViewer(thread.comments[0]?.author?.login),
+    ).length,
   };
 }
 
@@ -389,9 +401,10 @@ export function sprintSyncLanded(baseline: string | null, current: string | null
   return current !== null && current !== baseline;
 }
 
-export type ReviewKind = "review" | "swarm" | "combined";
+export type ReviewKind = "review" | "swarm" | "combined" | "recheck";
 
 export interface ReviewResult {
+  /** For a recheck, the comments that are still open. */
   readonly findings: number;
   readonly finishedAt: string | null;
 }
