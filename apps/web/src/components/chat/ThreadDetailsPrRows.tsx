@@ -32,6 +32,7 @@ import {
 } from "../ThreadStatusIndicators";
 
 import { ThreadDetailsPrRow } from "./ThreadDetailsPrRow";
+import { pullRequestNeedsYou } from "./threadWork.logic";
 
 function ThreadDetailsPrLinkRow({
   environmentId,
@@ -41,9 +42,11 @@ function ThreadDetailsPrLinkRow({
   onActed,
   onStopWatching,
   composerTarget,
+  reviewGated,
 }: {
   environmentId: EnvironmentId;
   projectId: ProjectId | null;
+  reviewGated?: boolean | undefined;
   link: ThreadPullRequestLink;
   onOpen: (event: ReactMouseEvent<HTMLElement>) => void;
   onActed?: (() => void) | undefined;
@@ -74,6 +77,7 @@ function ThreadDetailsPrLinkRow({
       onOpen={onOpen}
       onStopWatching={onStopWatching}
       composerTarget={composerTarget}
+      reviewGated={reviewGated}
       {...(onActed ? { onActed } : {})}
     />
   );
@@ -118,30 +122,38 @@ function ThreadDetailsPrRows({
           .filter((link) => threadPullRequestKeyOf(link) !== threadPullRequestKeyOf(currentLink));
   if (rest.length === 0) return currentRow;
 
+  const raised = row.reviewGated ? rest.filter(pullRequestNeedsYou) : [];
+  const folded = rest.filter((link) => !raised.includes(link));
+  const linkRow = (link: ThreadPullRequestLink) => (
+    <ThreadDetailsPrLinkRow
+      key={threadPullRequestKeyOf(link)}
+      environmentId={row.environmentId}
+      projectId={projectId}
+      link={link}
+      onOpen={(event) => onOpenLink(event, link.url)}
+      onActed={row.onActed}
+      onStopWatching={stopWatching(link)}
+      composerTarget={row.composerTarget}
+      reviewGated={row.reviewGated}
+    />
+  );
+
   // Open, the toggle stays where it was pressed, above the rows it revealed, so it folds them
   // without a scroll past the list.
   return (
     <>
       {currentRow}
-      <ThreadDetailsMoreButton
-        expanded={expanded}
-        remaining={rest.length}
-        onToggle={() => setThreadDetailsExpanded(threadRef, "pullRequests", !expanded)}
-      />
-      {expanded ? (
+      {raised.map(linkRow)}
+      {folded.length > 0 ? (
+        <ThreadDetailsMoreButton
+          expanded={expanded}
+          remaining={folded.length}
+          onToggle={() => setThreadDetailsExpanded(threadRef, "pullRequests", !expanded)}
+        />
+      ) : null}
+      {expanded && folded.length > 0 ? (
         <div data-thread-details-pr-list className="flex flex-col">
-          {rest.map((link) => (
-            <ThreadDetailsPrLinkRow
-              key={threadPullRequestKeyOf(link)}
-              environmentId={row.environmentId}
-              projectId={projectId}
-              link={link}
-              onOpen={(event) => onOpenLink(event, link.url)}
-              onActed={row.onActed}
-              onStopWatching={stopWatching(link)}
-              composerTarget={row.composerTarget}
-            />
-          ))}
+          {folded.map(linkRow)}
         </div>
       ) : null}
     </>
@@ -156,9 +168,12 @@ export function ThreadDetailsThreadPrRows({
   branchSourceControlProvider,
   onActed,
   composerTarget,
+  reviewGated,
 }: {
   threadRef: ScopedThreadRef;
   project: EnvironmentProject | null;
+  /** Merge waits for a required review, and stacked pull requests that need the user stay unfolded. */
+  reviewGated?: boolean;
   branchPr?: VcsStatusResult["pr"];
   branchSourceControlProvider?: VcsStatusResult["sourceControlProvider"];
   onActed?: () => void;
@@ -203,6 +218,7 @@ export function ThreadDetailsThreadPrRows({
       label={`#${number}${pr?.title.trim() ? `: ${pr.title}` : ""}`}
       onOpen={(event) => openPrLink(event, url)}
       composerTarget={composerTarget}
+      reviewGated={reviewGated}
       {...(onActed ? { onActed } : {})}
     />
   );

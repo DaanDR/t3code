@@ -28,6 +28,7 @@ import {
 } from "./ThreadDetailsUsage";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
 import { ThreadDetailsMyWork } from "./ThreadDetailsMyWork";
+import { ThreadDetailsThreadWork } from "./ThreadDetailsThreadWork";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
 import {
@@ -232,6 +233,19 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           showGitControls: props.offersWorkspaceModes,
         } satisfies ComponentProps<typeof BranchToolbar>;
         const blocks: Record<ThreadDetailsBlockId, ReactNode> = {
+          threadWork: visible.threadWork ? (
+            <ThreadDetailsThreadWork
+              threadRef={activeThreadRef}
+              project={project}
+              composerTarget={props.composerDraftTarget}
+              taskList={props.taskList}
+              gitCwd={offersGit && folderIsRepo ? props.gitCwd : null}
+              name={props.activeProjectName ?? ""}
+              workspaceMutationId={props.workspaceMutationId}
+              {...(props.draftId ? { draftId: props.draftId } : {})}
+              {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
+            />
+          ) : null,
           myWork:
             density === "full" && visible.myWork ? (
               <ThreadDetailsMyWork threadRef={activeThreadRef} />

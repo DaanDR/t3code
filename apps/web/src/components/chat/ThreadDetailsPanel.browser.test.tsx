@@ -219,10 +219,11 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
 
 import { render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { vcsEnvironment } from "../../state/vcs";
 import { useThreadRepositoryPinsStore } from "../../threadRepositoryPinsStore";
-import { useRightPanelStore } from "../../rightPanelStore";
 import { GitActionsControl } from "../GitActionsControl";
 import { PopoverCreateHandle } from "../ui/popover";
 import { toastManager } from "../ui/toast";
@@ -417,6 +418,10 @@ function Panel({
 }
 
 it("updates the draft base branch instead of checking out a previous worktree when forceNewWorktree is set", async () => {
+  const previous = getClientSettings();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => __setClientSettingsForTests(previous));
+  __setClientSettingsForTests({ ...previous, threadDetailsItems: { branch: true } });
   const worktreePath = "/work/repo/.t3/worktrees/prev";
   const draftId = DraftId.make("multi-model-draft");
   using fixture = setup({

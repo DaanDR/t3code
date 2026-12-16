@@ -4,17 +4,18 @@ import { msg } from "gt-react";
 
 // Ids are stored in client settings, so never rename one.
 export const THREAD_DETAILS_ITEMS = [
-  { id: "environment", label: msg("Environment"), defaultVisible: true },
-  { id: "workspace", label: msg("Local checkout or worktree"), defaultVisible: true },
-  { id: "openIn", label: msg("Open in editor"), defaultVisible: true },
-  { id: "scripts", label: msg("Project scripts"), defaultVisible: true },
-  { id: "branch", label: msg("Branch and pull request"), defaultVisible: true },
+  { id: "threadWork", label: msg("This thread's work"), defaultVisible: true },
+  { id: "environment", label: msg("Environment"), defaultVisible: false },
+  { id: "workspace", label: msg("Local checkout or worktree"), defaultVisible: false },
+  { id: "openIn", label: msg("Open in editor"), defaultVisible: false },
+  { id: "scripts", label: msg("Project scripts"), defaultVisible: false },
+  { id: "branch", label: msg("Branch and pull request"), defaultVisible: false },
   { id: "gitActions", label: msg("Git actions"), defaultVisible: false },
   { id: "repositories", label: msg("Repositories"), defaultVisible: true },
   {
     id: "changes",
     label: msg({ context: "thread details item: version control changes" })`Changes`,
-    defaultVisible: true,
+    defaultVisible: false,
   },
   {
     id: "servers",
@@ -25,7 +26,7 @@ export const THREAD_DETAILS_ITEMS = [
   {
     id: "lineage",
     label: msg({ context: "thread details item: parent and child agents" })`Lineage`,
-    defaultVisible: true,
+    defaultVisible: false,
   },
   { id: "sideChats", label: msg("Side chats"), defaultVisible: true },
   { id: "tasks", label: msg("Agent tasks"), defaultVisible: false },
@@ -55,7 +56,7 @@ const SPLIT_FROM = { repositories: "gitActions", workspace: "environment" } as c
 function defaultVisible(item: ThreadDetailsItem, settings: ThreadDetailsItemSettings) {
   if (item.id === "usage" || item.id === "context") return settings.threadDetailsUsageEnabled;
   if (item.id === "repositories" || item.id === "workspace")
-    return settings.threadDetailsItems[SPLIT_FROM[item.id]] ?? true;
+    return settings.threadDetailsItems[SPLIT_FROM[item.id]] ?? item.defaultVisible;
   return item.defaultVisible;
 }
 
@@ -79,9 +80,11 @@ export function setThreadDetailsItem(
   const { [item.id]: _previous, ...rest } = settings.threadDetailsItems;
   const next = visible === defaultVisible(item, settings) ? rest : { ...rest, [item.id]: visible };
   // Changing the older item would otherwise change the split one's default with it.
-  const split = Object.entries(SPLIT_FROM).find(([, from]) => from === item.id)?.[0];
-  return split !== undefined && rest[split] === undefined
-    ? { ...next, [split]: settings.threadDetailsItems[item.id] ?? true }
+  const split = THREAD_DETAILS_ITEMS.find(
+    ({ id }) => (id === "repositories" || id === "workspace") && SPLIT_FROM[id] === item.id,
+  );
+  return split !== undefined && rest[split.id] === undefined
+    ? { ...next, [split.id]: defaultVisible(split, settings) }
     : next;
 }
 
@@ -92,6 +95,7 @@ export function isDefaultThreadDetailsVisibility(visibility: ThreadDetailsVisibi
 // The card's movable blocks. A block in a group shares one section with group neighbors next to it.
 // Ids are stored in client settings, so never rename one.
 export const THREAD_DETAILS_BLOCKS = [
+  { id: "threadWork", group: "thread", label: msg("This thread's work") },
   { id: "environment", group: "workspace", label: msg("Environment") },
   { id: "workspace", group: "workspace", label: msg("Local checkout or worktree") },
   { id: "openIn", group: "workspace", label: msg("Open in editor") },
