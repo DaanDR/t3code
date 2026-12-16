@@ -77,8 +77,10 @@ export interface MyWorkPullRequest {
   readonly title: string;
   readonly url: string;
   readonly headBranch: string;
+  readonly baseBranch: string;
   readonly isDraft: boolean;
   readonly mergeability: "mergeable" | "conflicting" | "unknown";
+  readonly rebaseRequired?: boolean | undefined;
   readonly reviewDecision?: "approved" | "changes-requested" | "review-required" | undefined;
   readonly checksState?: "passing" | "failing" | "pending" | undefined;
   readonly updatedAt: string;
@@ -88,7 +90,7 @@ export interface MyWorkPullRequest {
 }
 
 export type NeedsYouReason = "conflicting" | "checks-failing" | "changes-requested";
-export type WaitingState = "draft" | "approved" | "in-review";
+export type PullRequestRowState = "draft" | "ready-to-merge" | "approved" | "in-review";
 
 export type MyWorkRow =
   | {
@@ -96,7 +98,7 @@ export type MyWorkRow =
       readonly pr: MyWorkPullRequest;
       readonly tickets: ReadonlyArray<SprintTicket>;
       readonly reason: NeedsYouReason | null;
-      readonly state: WaitingState;
+      readonly state: PullRequestRowState;
     }
   | {
       readonly kind: "review";
@@ -118,8 +120,6 @@ export interface MyWorkSections {
   readonly toPickUp: ReadonlyArray<MyWorkRow>;
   readonly assignedToOthers: ReadonlyArray<MyWorkRow>;
   readonly waiting: ReadonlyArray<MyWorkRow>;
-  readonly hiddenCount: number;
-  readonly sprintTicketCount: number;
 }
 
 export function ticketKeysIn(text: string, pattern: string): ReadonlyArray<string> {
@@ -139,10 +139,20 @@ export function needsYouReason(pr: MyWorkPullRequest): NeedsYouReason | null {
   return null;
 }
 
-export function waitingState(pr: MyWorkPullRequest): WaitingState {
+/** `openHeads` are the branches of open pull requests: one stacked on those cannot merge yet. */
+export function pullRequestRowState(
+  pr: MyWorkPullRequest,
+  openHeads: ReadonlySet<string>,
+): PullRequestRowState {
   if (pr.isDraft) return "draft";
-  if (pr.reviewDecision === "approved") return "approved";
-  return "in-review";
+  if (pr.reviewDecision !== "approved") return "in-review";
+  const ready =
+    pr.mergeability === "mergeable" &&
+    pr.rebaseRequired !== true &&
+    pr.checksState !== "failing" &&
+    pr.checksState !== "pending" &&
+    !openHeads.has(`${pr.repository}:${pr.baseBranch}`);
+  return ready ? "ready-to-merge" : "approved";
 }
 
 const isSubtask = (ticket: SprintTicket) => /sub-?task/i.test(ticket.type);
@@ -174,6 +184,9 @@ export function deriveMyWorkSections(input: {
     ticketKeysIn(`${pr.title} ${pr.headBranch}`, input.config.ticketPattern)
       .map((key) => ticketByKey.get(key))
       .filter((ticket): ticket is SprintTicket => ticket !== undefined);
+  const openHeads = new Set(
+    [...input.authored, ...(input.team ?? [])].map((pr) => `${pr.repository}:${pr.headBranch}`),
+  );
   const prRows = [...input.authored].sort(newestFirst).map((pr) => {
     const chain = chainOf(pr);
     for (const ticket of chain) attached.add(ticket.key.toUpperCase());
@@ -182,7 +195,7 @@ export function deriveMyWorkSections(input: {
       pr,
       tickets: chain,
       reason: needsYouReason(pr),
-      state: waitingState(pr),
+      state: pullRequestRowState(pr, openHeads),
     };
   });
 
@@ -213,20 +226,16 @@ export function deriveMyWorkSections(input: {
   const free: SprintTicket[] = [];
   const others: SprintTicket[] = [];
   const waitingTickets: SprintTicket[] = [];
-  let hiddenCount = 0;
   for (const ticket of tickets) {
     if (attached.has(ticket.key.toUpperCase())) continue;
-    if (isSubtask(ticket) || ticket.statusCategory === "done") {
-      hiddenCount += 1;
-    } else if (ticket.statusCategory === "new") {
+    if (isSubtask(ticket) || ticket.statusCategory === "done") continue;
+    if (ticket.statusCategory === "new") {
       if (isMine(ticket)) needsYouTickets.push(ticket);
       else if (ticket.assignee === null) free.push(ticket);
       else others.push(ticket);
     } else if (isMine(ticket)) {
       if (isInProgressName(ticket)) needsYouTickets.push(ticket);
       else waitingTickets.push(ticket);
-    } else {
-      hiddenCount += 1;
     }
   }
 
@@ -243,20 +252,21 @@ export function deriveMyWorkSections(input: {
           : null,
   });
 
+  const isReady = (row: (typeof prRows)[number]) => row.state === "ready-to-merge";
+  const isRaised = (row: (typeof prRows)[number]) => row.reason !== null && !row.pr.isDraft;
   return {
     needsYou: [
-      ...prRows.filter((row) => row.reason !== null && !row.pr.isDraft),
+      ...prRows.filter(isReady),
+      ...prRows.filter(isRaised),
       ...needsYouTickets.sort(byRank).map(ticketRow),
     ],
     toReview,
     toPickUp: free.sort(byRank).map(ticketRow),
     assignedToOthers: others.sort(byRank).map(ticketRow),
     waiting: [
-      ...prRows.filter((row) => row.reason === null || row.pr.isDraft),
+      ...prRows.filter((row) => !isReady(row) && !isRaised(row)),
       ...waitingTickets.sort(byRank).map(ticketRow),
     ],
-    hiddenCount,
-    sprintTicketCount: tickets.length,
   };
 }
 

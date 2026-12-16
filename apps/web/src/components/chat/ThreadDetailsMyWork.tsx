@@ -3,6 +3,7 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { resolvePromptLinkModelSelection } from "@t3tools/client-runtime/prompt-links";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   AuthFilesystemWriteScope,
   DEFAULT_SERVER_SETTINGS,
@@ -40,6 +41,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import {
   useAllEnvironmentShellsBootstrapped,
   useProjects,
+  useQuietThreadShells,
   useThreadShell,
 } from "../../state/entities";
 import { readEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/environments";
@@ -91,7 +93,6 @@ import {
 } from "./myWork.logic";
 import { reviewThreadKey, useMyWorkStore, type MyWorkReviewThread } from "./myWorkStore";
 
-const WAITING_VISIBLE = 2;
 const SPRINT_REFRESH_MS = 5 * 60_000;
 const SPRINT_SYNC_POLL_MS = 4_000;
 const REVIEW_RESULT_POLL_MS = 30_000;
@@ -105,8 +106,10 @@ function toMyWorkPullRequest(entry: PullRequestListEntry): MyWorkPullRequest {
     title: entry.title,
     url: entry.url,
     headBranch: entry.headBranch,
+    baseBranch: entry.baseBranch,
     isDraft: entry.isDraft,
     mergeability: entry.mergeability,
+    rebaseRequired: entry.rebaseRequired,
     reviewDecision: entry.reviewDecision,
     checksState: entry.checksState,
     updatedAt: entry.updatedAt,
@@ -609,30 +612,25 @@ function MyWorkCard(props: {
         }
       />
       <Section
-        title={gt`Waiting`}
-        rows={sections.waiting.slice(0, WAITING_VISIBLE)}
-        count={sections.waiting.length}
+        title={null}
+        rows={[]}
         context={context}
         fold={
-          sections.waiting.length > WAITING_VISIBLE
+          sections.waiting.length > 0
             ? {
-                label: gt`${{ count: sections.waiting.length - WAITING_VISIBLE }} more`,
-                rows: sections.waiting.slice(WAITING_VISIBLE),
+                label: gt`Waiting (${{ count: sections.waiting.length }})`,
+                rows: sections.waiting,
               }
             : null
         }
       />
-      {sprintFile ? (
-        <div className="mx-1.5 mt-1 border-t border-dashed border-border pt-1.5 text-2xs text-muted-foreground/70">
-          {gt`Hidden: ${{ hidden: sections.hiddenCount }} of ${{ total: sections.sprintTicketCount }} sprint tickets (teammates' work, done, sub-tasks).`}
-        </div>
-      ) : null}
     </div>
   );
 }
 
 function Section(props: {
-  title: string;
+  /** Null for a section that is only its fold. */
+  title: string | null;
   rows: ReadonlyArray<MyWorkRow>;
   count?: number;
   context: CardContext;
@@ -643,33 +641,45 @@ function Section(props: {
   if (props.rows.length === 0 && (props.fold?.rows.length ?? 0) === 0) return null;
   return (
     <section className="flex flex-col">
-      <div className="flex items-center gap-1.5 px-1.5 pt-2 pb-1 text-2xs text-muted-foreground">
-        {props.title}
-        {count > 0 ? (
-          <span className="rounded-full bg-muted px-1.5 tabular-nums">{count}</span>
-        ) : null}
-      </div>
-      <ul className="flex flex-col gap-0.5">
-        {props.rows.map((row) => (
-          <Row key={rowKey(row)} row={row} context={props.context} />
-        ))}
-        {props.fold && open
-          ? props.fold.rows.map((row) => (
-              <Row key={rowKey(row)} row={row} context={props.context} />
-            ))
-          : null}
-      </ul>
-      {props.fold && !open ? (
+      {props.title === null ? null : (
+        <div className="flex items-center gap-1.5 px-1.5 pt-2 pb-1 text-2xs text-muted-foreground">
+          {props.title}
+          {count > 0 ? (
+            <span className="rounded-full bg-muted px-1.5 tabular-nums">{count}</span>
+          ) : null}
+        </div>
+      )}
+      <RowList rows={props.rows} context={props.context} />
+      {props.fold ? (
         <button
           type="button"
-          onClick={() => setOpen(true)}
-          className="flex items-center gap-1 self-start rounded-md px-2.5 py-1 text-2xs text-muted-foreground hover:text-foreground"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className={cn(
+            "flex items-center gap-1 self-start rounded-md py-1 text-2xs text-muted-foreground hover:text-foreground",
+            props.title === null ? "mt-1 px-1.5" : "px-2.5",
+          )}
         >
-          <ChevronRightIcon className="size-3" aria-hidden />
+          <ChevronRightIcon
+            className={cn("size-3 transition-transform", open && "rotate-90")}
+            aria-hidden
+          />
           {props.fold.label}
         </button>
       ) : null}
+      {props.fold && open ? <RowList rows={props.fold.rows} context={props.context} /> : null}
     </section>
+  );
+}
+
+function RowList(props: { rows: ReadonlyArray<MyWorkRow>; context: CardContext }) {
+  if (props.rows.length === 0) return null;
+  return (
+    <ul className="flex flex-col gap-0.5">
+      {props.rows.map((row) => (
+        <Row key={rowKey(row)} row={row} context={props.context} />
+      ))}
+    </ul>
   );
 }
 
@@ -688,6 +698,7 @@ const RAIL_TONE = {
   destructive: "before:bg-destructive",
   warning: "before:bg-warning",
   info: "before:bg-info",
+  success: "before:bg-success",
   muted: "before:bg-border",
 } as const;
 
@@ -724,7 +735,8 @@ function RowFrame(props: {
             "mt-1.5 gap-1.5",
             props.pinActions
               ? "flex"
-              : "hidden group-focus-within/my-work-row:flex group-hover/my-work-row:flex",
+              : // Not focus-within: a clicked row would close on the next press and move the rows below.
+                "hidden group-hover/my-work-row:flex group-has-focus-visible/my-work-row:flex",
           )}
         >
           {props.actions}
@@ -765,7 +777,8 @@ function TicketRow(props: { row: Extract<MyWorkRow, { kind: "ticket" }>; context
   const gt = useGT();
   const openLink = useOpenLink(context.threadRef);
   const [confirming, setConfirming] = useState(false);
-  const pickable = ticket.statusCategory === "new";
+  // The card lists a started ticket here only while no pull request of yours names it.
+  const pickable = ticket.statusCategory === "new" || props.row.reason === "in-progress";
   const takenBy = ticket.assignee !== null && !props.row.mine ? ticket.assignee.name : null;
   const pickUp = () => {
     void context.launch(fillPrompt(context.config.prompts.pickUp, { key: ticket.key }));
@@ -858,7 +871,14 @@ function PullRequestRow(props: {
   const navigate = useNavigate();
   const openPrLink = useOpenPrLink(context.threadRef);
   const threads = usePullRequestThreads(context, pr);
-  const thread = threads[0] ?? null;
+  const threadIds = new Set<string>(threads.map((linked) => linked.id));
+  const working = useQuietThreadShells().find(
+    (shell) =>
+      shell.environmentId === context.environmentId &&
+      threadIds.has(shell.id) &&
+      isThreadWorking(shell),
+  );
+  const thread = working ?? threads[0] ?? null;
   const handoffs = usePullRequestHandoffs({
     environmentId: context.environmentId,
     detail: context.project
@@ -905,16 +925,18 @@ function PullRequestRow(props: {
           ? gt`Changes requested`
           : null;
   const stateLabel =
-    row.state === "draft" ? gt`draft` : row.state === "approved" ? gt`approved` : gt`in review`;
+    row.state === "draft" ? gt`draft` : row.state === "in-review" ? gt`in review` : gt`approved`;
+  const ready = row.state === "ready-to-merge";
   const ticket = row.tickets[0];
   // A draft is still being worked on, so its problem is noted, not raised.
   const raised = row.reason !== null && !pr.isDraft;
   return (
     <RowFrame
-      tone={raised ? "destructive" : "muted"}
+      tone={ready ? "success" : raised ? "destructive" : "muted"}
       isNew={isNewSince(pr.updatedAt, context.lastLookedAt)}
       onOpen={(event) => {
-        if (thread) void openThread();
+        // Merging happens on the pull request, so a ready one opens there.
+        if (thread && !ready) void openThread();
         else openPrLink(event, pr.url);
       }}
       title={ticket?.title ?? pr.title}
@@ -932,7 +954,15 @@ function PullRequestRow(props: {
           {thread ? (
             <>
               <ChainLink />
-              <span className="rounded bg-muted px-1">{gt`thread`}</span>
+              <span className={cn("rounded bg-muted px-1", working && "text-info-foreground")}>
+                {working ? gt`agent working` : gt`thread`}
+              </span>
+            </>
+          ) : null}
+          {ready ? (
+            <>
+              <Dot />
+              <span className="text-success-foreground">{gt`Ready to merge`}</span>
             </>
           ) : null}
           {reasonLabel ? (
@@ -951,7 +981,7 @@ function PullRequestRow(props: {
       }
       actions={
         <>
-          {row.reason && context.project !== null ? (
+          {row.reason && !working && context.project !== null ? (
             <ActionButton
               primary={raised}
               disabled={handoffs.handoff !== null}
@@ -1037,7 +1067,7 @@ function ReviewRow(props: { row: Extract<MyWorkRow, { kind: "review" }>; context
     });
   };
   const latest =
-    [remembered.review, remembered.swarm]
+    Object.values(remembered)
       .filter((thread): thread is MyWorkReviewThread => thread !== null)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
   const latestStatus = useReviewStatus(latest, context.nowMs);

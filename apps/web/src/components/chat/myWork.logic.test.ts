@@ -52,6 +52,7 @@ function pr(
     title: `change ${overrides.number}`,
     url: `https://git.example/example/repo/pull/${overrides.number}`,
     headBranch: `feature/${overrides.number}`,
+    baseBranch: "main",
     isDraft: false,
     mergeability: "mergeable",
     reviewDecision: "review-required",
@@ -83,7 +84,7 @@ describe("deriveMyWorkSections", () => {
         pr({ number: 2, checksState: "failing" }),
         pr({ number: 3, reviewDecision: "changes-requested" }),
         pr({ number: 4, isDraft: true }),
-        pr({ number: 5, reviewDecision: "approved" }),
+        pr({ number: 5, reviewDecision: "approved", checksState: "pending" }),
         pr({ number: 6 }),
       ],
       reviewing: [],
@@ -110,6 +111,41 @@ describe("deriveMyWorkSections", () => {
         [6, "in-review"],
       ]),
     );
+  });
+
+  it("puts an approved pull request first under needs you only once it can merge", () => {
+    const approved = (number: number, overrides: Partial<MyWorkPullRequest> = {}) =>
+      pr({ number, reviewDecision: "approved", ...overrides });
+    const sections = deriveMyWorkSections({
+      config,
+      sprint: null,
+      authored: [
+        pr({ number: 1, checksState: "failing", updatedAt: "2026-01-11T10:00:00.000Z" }),
+        approved(2),
+        approved(3, { baseBranch: "feature/2" }),
+        approved(4, { baseBranch: "feature/90" }),
+        approved(5, { rebaseRequired: true }),
+        approved(6, { mergeability: "unknown" }),
+        approved(7, { isDraft: true }),
+        approved(8, { mergeability: "conflicting" }),
+      ],
+      reviewing: [],
+      team: [pr({ number: 90, authorLogin: "alice" })],
+    });
+    const rows = (list: ReadonlyArray<MyWorkRow>) =>
+      list.map((row) => (row.kind === "pull-request" ? [row.pr.number, row.state] : null));
+    expect(rows(sections.needsYou)).toEqual([
+      [2, "ready-to-merge"],
+      [1, "in-review"],
+      [8, "approved"],
+    ]);
+    expect(rows(sections.waiting)).toEqual([
+      [3, "approved"],
+      [4, "approved"],
+      [5, "approved"],
+      [6, "approved"],
+      [7, "draft"],
+    ]);
   });
 
   it("chains a sprint ticket to the pull request that names it, instead of listing it twice", () => {
@@ -192,8 +228,6 @@ describe("deriveMyWorkSections", () => {
       "ABC-3",
     ]);
     expect(sections.toPickUp).toEqual([]);
-    expect(sections.hiddenCount).toBe(3);
-    expect(sections.sprintTicketCount).toBe(6);
   });
 
   it("lists pull requests that request my review, never drafts or my own", () => {
