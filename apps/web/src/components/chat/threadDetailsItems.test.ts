@@ -19,7 +19,7 @@ describe("thread details items", () => {
     },
     {
       legacy: false,
-      items: { usage: true, retired: false, gitActions: true, repositories: false },
+      items: { usage: true, retired: false, gitActions: false },
       usage: true,
       context: false,
       repositories: false,
@@ -34,7 +34,7 @@ describe("thread details items", () => {
     expect(visibility.servers).toBe(true);
     expect(visibility.gitActions).toBe(false);
     expect(visibility.branch).toBe(false);
-    expect(visibility.changes).toBe(true);
+    expect(visibility.changes).toBe(false);
     expect(visibility.repositories).toBe(row.repositories);
   });
 
