@@ -365,13 +365,6 @@ export function isSprintStale(
   return !Number.isFinite(generated) || nowMs - generated > staleAfterMinutes * 60_000;
 }
 
-export function isNewSince(updated: string, lastLookedAt: string | null): boolean {
-  if (lastLookedAt === null) return false;
-  const changed = Date.parse(updated);
-  const looked = Date.parse(lastLookedAt);
-  return Number.isFinite(changed) && Number.isFinite(looked) && changed > looked;
-}
-
 export function fillPrompt(
   template: string,
   values: Readonly<Record<string, string | number>>,
@@ -461,13 +454,20 @@ export function promptTitle(prompt: string): string {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 }
 
-export type ReviewRunStatus = "drafted" | "running" | "done" | "gone";
+export type ReviewRunStatus = "drafted" | "running" | "asking" | "stopped" | "done" | "gone";
 
 /** A thread can lag behind its start for a moment, so only a missing thread past this is gone. */
 export const REVIEW_THREAD_GRACE_MS = 2 * 60_000;
 
 export function resolveReviewRunStatus(input: {
-  readonly thread: { readonly hasRun: boolean; readonly runCompleted: boolean } | null;
+  readonly thread: {
+    readonly hasRun: boolean;
+    readonly runCompleted: boolean;
+    /** Also true between runs, while subagents the thread waits on still work. */
+    readonly atWork: boolean;
+    readonly asksUser: boolean;
+    readonly runFailed: boolean;
+  } | null;
   readonly startedDirectly: boolean;
   readonly draftExists: boolean;
   readonly shellsBootstrapped: boolean;
@@ -475,8 +475,11 @@ export function resolveReviewRunStatus(input: {
   readonly nowMs: number;
 }): ReviewRunStatus {
   if (input.thread !== null) {
-    if (input.thread.hasRun) return input.thread.runCompleted ? "done" : "running";
-    return input.startedDirectly ? "running" : "drafted";
+    if (input.thread.asksUser) return "asking";
+    if (input.thread.atWork) return "running";
+    if (!input.thread.hasRun) return input.startedDirectly ? "running" : "drafted";
+    if (input.thread.runFailed) return "stopped";
+    return input.thread.runCompleted ? "done" : "running";
   }
   if (!input.startedDirectly && input.draftExists) return "drafted";
   const settling =
@@ -485,4 +488,143 @@ export function resolveReviewRunStatus(input: {
     input.nowMs - input.startedAtMs < REVIEW_THREAD_GRACE_MS;
   if (settling) return input.startedDirectly ? "running" : "drafted";
   return "gone";
+}
+
+/** What a pull request to review asks of the viewer; "wait" while an agent still works on it. */
+export type ReviewMove = "wait" | "send" | "answer" | "read" | "check-fixes" | "review";
+
+export interface ReviewRun {
+  readonly status: ReviewRunStatus;
+  readonly startedAt: string;
+  readonly result: ReviewResult | null;
+}
+
+export function resolveReviewMove(input: {
+  /** The newest review started from the card. */
+  readonly run: ReviewRun | null;
+  readonly review: ViewerReview | null;
+  readonly canRecheck: boolean;
+}): ReviewMove {
+  const { run, review } = input;
+  if (run !== null && run.status !== "gone") {
+    if (run.status === "drafted") return "send";
+    if (run.result === null && run.status === "asking") return "answer";
+    if (run.result === null && run.status === "running") return "wait";
+    // A review the viewer posted after the run finished means its outcome was used.
+    const used =
+      review !== null &&
+      (review.reviewedAt === null ||
+        Date.parse(review.reviewedAt) > Date.parse(run.result?.finishedAt ?? run.startedAt));
+    if (!used) return "read";
+  }
+  return review?.newCommitsSince === true && input.canRecheck ? "check-fixes" : "review";
+}
+
+/** Fixes can only be checked against review threads the viewer opened. */
+export function canRecheckFixes(
+  config: Pick<MyWorkConfig, "prompts">,
+  review: ViewerReview | null,
+): boolean {
+  return config.prompts.recheck !== undefined && (review?.openedThreads ?? 0) > 0;
+}
+
+/** Rows past this fold away, so the card stays a short list. */
+export const MY_WORK_QUEUE_LIMIT = 5;
+
+export interface MyWorkQueue {
+  /** The viewer's move, quickest to finish first. */
+  readonly yours: ReadonlyArray<MyWorkRow>;
+  /** An agent works on it now. */
+  readonly agents: ReadonlyArray<MyWorkRow>;
+  readonly waiting: ReadonlyArray<MyWorkRow>;
+}
+
+function queueRank(row: MyWorkRow, move: ReviewMove | undefined): number {
+  if (row.kind === "pull-request") return row.state === "ready-to-merge" ? 0 : 3;
+  if (row.kind === "ticket") return row.mine ? 5 : 7;
+  if (move === "read" || move === "answer" || move === "send") return 1;
+  if (move === "check-fixes") return 2;
+  return row.requested ? 4 : 6;
+}
+
+export function queueMyWork(input: {
+  readonly sections: MyWorkSections;
+  readonly toReview: ReadonlyArray<MyWorkRow>;
+  readonly reviewedByYou: ReadonlyArray<MyWorkRow>;
+  /** By pull request url. */
+  readonly reviewMoves: ReadonlyMap<string, ReviewMove>;
+  readonly workingUrls: ReadonlySet<string>;
+}): MyWorkQueue {
+  const { sections, reviewMoves } = input;
+  const moveOf = (row: MyWorkRow) =>
+    row.kind === "review" ? reviewMoves.get(row.pr.url) : undefined;
+  const agentHasIt = (row: MyWorkRow) =>
+    moveOf(row) === "wait" ||
+    (row.kind === "pull-request" &&
+      row.state !== "ready-to-merge" &&
+      input.workingUrls.has(row.pr.url));
+  // A pull request the viewer reviewed only comes back for a run they started on it since.
+  const hasOpenRun = (row: MyWorkRow) => {
+    const move = moveOf(row);
+    return move !== undefined && move !== "review" && move !== "check-fixes";
+  };
+  const active = [
+    ...sections.needsYou,
+    ...input.toReview,
+    ...input.reviewedByYou.filter(hasOpenRun),
+    ...sections.toPickUp,
+  ];
+  return {
+    yours: active
+      .filter((row) => !agentHasIt(row))
+      .sort((a, b) => queueRank(a, moveOf(a)) - queueRank(b, moveOf(b))),
+    agents: active.filter(agentHasIt),
+    waiting: [
+      ...sections.waiting,
+      ...input.reviewedByYou.filter((row) => !hasOpenRun(row)),
+      ...sections.assignedToOthers,
+    ],
+  };
+}
+
+const COMMIT_TYPE =
+  /^\s*(?:feat|fix|chore|docs|refactor|test|perf|build|ci|style|revert)(?:\([^)]*\))?!?:\s*/i;
+
+/** A pull request title without its commit type and ticket key, which only push the words away. */
+export function displayTitle(title: string, ticketPattern: string): string {
+  let bare = title.replace(COMMIT_TYPE, "");
+  for (const key of ticketKeysIn(bare, ticketPattern)) {
+    for (const prefix of [`[${key}]`, key]) {
+      if (bare.toUpperCase().startsWith(prefix)) {
+        bare = bare.slice(prefix.length).replace(/^[\s:-]+/, "");
+      }
+    }
+  }
+  bare = bare.replace(COMMIT_TYPE, "").trim();
+  return bare === "" ? title : bare.charAt(0).toUpperCase() + bare.slice(1);
+}
+
+/** The ticket title reads best, unless several of the viewer's pull requests share that ticket. */
+export function rowTitle(
+  row: MyWorkRow,
+  ticketPattern: string,
+  sharedTickets: ReadonlySet<string>,
+): string {
+  if (row.kind === "ticket") return row.ticket.title;
+  const ticket = row.tickets[0];
+  return row.kind === "pull-request" && ticket !== undefined && !sharedTickets.has(ticket.key)
+    ? ticket.title
+    : displayTitle(row.pr.title, ticketPattern);
+}
+
+export function sharedTicketKeys(rows: ReadonlyArray<MyWorkRow>): ReadonlySet<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const row of rows) {
+    const key = row.kind === "pull-request" ? row.tickets[0]?.key : undefined;
+    if (key === undefined) continue;
+    if (seen.has(key)) shared.add(key);
+    seen.add(key);
+  }
+  return shared;
 }

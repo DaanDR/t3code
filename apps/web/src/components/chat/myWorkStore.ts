@@ -17,10 +17,8 @@ export function reviewThreadKey(kind: MyWorkReviewThread["kind"], url: string): 
 }
 
 interface MyWorkStoreState {
-  lastLookedAt: string | null;
   /** Keyed by `reviewThreadKey`. */
   reviewThreadsByUrl: Record<string, MyWorkReviewThread>;
-  markLooked: (at: string) => void;
   rememberReviewThread: (url: string, thread: MyWorkReviewThread) => void;
 }
 
@@ -29,9 +27,7 @@ const MAX_REVIEW_THREADS = 50;
 export const useMyWorkStore = create<MyWorkStoreState>()(
   persist(
     (set) => ({
-      lastLookedAt: null,
       reviewThreadsByUrl: {},
-      markLooked: (at) => set({ lastLookedAt: at }),
       rememberReviewThread: (url, thread) =>
         set((state) => {
           const entries = Object.entries({
@@ -67,10 +63,7 @@ export const useMyWorkStore = create<MyWorkStoreState>()(
           ),
         } as MyWorkStoreState;
       },
-      partialize: (state) => ({
-        lastLookedAt: state.lastLookedAt,
-        reviewThreadsByUrl: state.reviewThreadsByUrl,
-      }),
+      partialize: (state) => ({ reviewThreadsByUrl: state.reviewThreadsByUrl }),
     },
   ),
 );

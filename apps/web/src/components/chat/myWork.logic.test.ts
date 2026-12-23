@@ -7,20 +7,26 @@ import {
   sprintSyncLanded,
   fillPrompt,
   formatAge,
+  displayTitle,
   initials,
-  isNewSince,
   isSprintStale,
   parseMyWorkConfig,
   parseReviewResult,
   parseSprintFile,
   partitionReviewedRows,
   promptTitle,
+  queueMyWork,
+  resolveReviewMove,
   resultBelongsToRun,
   reviewResultPath,
+  rowTitle,
+  sharedTicketKeys,
   ticketKeysIn,
   viewerReviewOf,
   type MyWorkPullRequest,
   type MyWorkRow,
+  type ReviewMove,
+  type ReviewRun,
   type ViewerReview,
   type SprintFile,
   type SprintTicket,
@@ -650,12 +656,6 @@ describe("helpers", () => {
     expect(isSprintStale(null, now, 150)).toBe(true);
   });
 
-  it("marks what changed since the last look", () => {
-    expect(isNewSince("2026-01-10T12:00:00Z", "2026-01-10T11:00:00Z")).toBe(true);
-    expect(isNewSince("2026-01-10T10:00:00Z", "2026-01-10T11:00:00Z")).toBe(false);
-    expect(isNewSince("2026-01-10T12:00:00Z", null)).toBe(false);
-  });
-
   it("fills prompt placeholders and keeps unknown ones", () => {
     expect(fillPrompt("start {key}, PR {number} {other}", { key: "ABC-1", number: 4 })).toBe(
       "start ABC-1, PR 4 {other}",
@@ -692,12 +692,26 @@ describe("resolveReviewRunStatus", () => {
     nowMs: startedAtMs + REVIEW_THREAD_GRACE_MS + 1,
   };
 
+  const completed = {
+    hasRun: true,
+    runCompleted: true,
+    atWork: false,
+    asksUser: false,
+    runFailed: false,
+  };
+
   it("follows the run of a thread that exists", () => {
-    expect(resolveReviewRunStatus({ ...base, thread: { hasRun: true, runCompleted: false } })).toBe(
+    const statusOf = (thread: Partial<typeof completed>) =>
+      resolveReviewRunStatus({ ...base, thread: { ...completed, ...thread } });
+    expect(statusOf({ runCompleted: false, atWork: true })).toBe("running");
+    expect(statusOf({})).toBe("done");
+    expect(statusOf({ runFailed: true })).toBe("stopped");
+    expect(statusOf({ atWork: true, asksUser: true })).toBe("asking");
+  });
+
+  it("keeps a review running while its first run ended but its subagents still work", () => {
+    expect(resolveReviewRunStatus({ ...base, thread: { ...completed, atWork: true } })).toBe(
       "running",
-    );
-    expect(resolveReviewRunStatus({ ...base, thread: { hasRun: true, runCompleted: true } })).toBe(
-      "done",
     );
   });
 
@@ -721,5 +735,150 @@ describe("resolveReviewRunStatus", () => {
 
   it("calls a discarded draft gone", () => {
     expect(resolveReviewRunStatus({ ...base, startedDirectly: false })).toBe("gone");
+  });
+});
+
+describe("resolveReviewMove", () => {
+  const run = (overrides: Partial<ReviewRun> = {}): ReviewRun => ({
+    status: "done",
+    startedAt: "2026-01-10T10:00:00Z",
+    result: { findings: 2, finishedAt: "2026-01-10T10:20:00Z" },
+    ...overrides,
+  });
+  const reviewed = (reviewedAt: string | null, newCommitsSince = false): ViewerReview => ({
+    reviewedAt,
+    newCommitsSince,
+    openedThreads: 1,
+  });
+  const moveOf = (input: Partial<Parameters<typeof resolveReviewMove>[0]>) =>
+    resolveReviewMove({ run: null, review: null, canRecheck: true, ...input });
+
+  it("asks for a review when nothing was started, or the thread is gone", () => {
+    expect(moveOf({})).toBe("review");
+    expect(moveOf({ run: run({ status: "gone" }) })).toBe("review");
+  });
+
+  it("waits only while the review has no result yet", () => {
+    expect(moveOf({ run: run({ status: "running", result: null }) })).toBe("wait");
+    expect(moveOf({ run: run({ status: "running" }) })).toBe("read");
+    expect(moveOf({ run: run({ status: "asking", result: null }) })).toBe("answer");
+    expect(moveOf({ run: run({ status: "drafted", result: null }) })).toBe("send");
+    expect(moveOf({ run: run({ status: "stopped", result: null }) })).toBe("read");
+  });
+
+  it("stops offering a result once the viewer posted a review after it", () => {
+    expect(moveOf({ run: run(), review: reviewed("2026-01-10T10:10:00Z") })).toBe("read");
+    expect(moveOf({ run: run(), review: reviewed("2026-01-10T11:00:00Z") })).toBe("review");
+    expect(moveOf({ run: run(), review: reviewed(null) })).toBe("review");
+  });
+
+  it("checks fixes for new commits, or reviews again without threads to check", () => {
+    const review = reviewed("2026-01-10T11:00:00Z", true);
+    expect(moveOf({ run: run(), review })).toBe("check-fixes");
+    expect(moveOf({ run: run(), review, canRecheck: false })).toBe("review");
+  });
+});
+
+describe("queueMyWork", () => {
+  const url = (number: number) => pr({ number }).url;
+  const label = (row: MyWorkRow) => (row.kind === "ticket" ? row.ticket.key : row.pr.number);
+  const other = { authorLogin: "alice", authorName: "Alice Example" };
+  const sections = deriveMyWorkSections({
+    config,
+    sprint: sprint([
+      ticket({ key: "ABC-1" }),
+      ticket({ key: "ABC-2", assignee: mine }),
+      ticket({ key: "ABC-3", assignee: alice }),
+    ]),
+    authored: [
+      pr({ number: 10, mergeability: "conflicting" }),
+      pr({ number: 11, reviewDecision: "approved" }),
+      pr({ number: 12 }),
+    ],
+    reviewing: [20, 21, 22, 23].map((number) =>
+      pr({ number, ...other, viewerReviewRequested: true }),
+    ),
+  });
+  const queue = (input: {
+    moves?: ReadonlyArray<readonly [number, ReviewMove]>;
+    working?: ReadonlyArray<number>;
+    reviewedByYou?: ReadonlyArray<MyWorkRow>;
+  }) => {
+    const reviewedByYou = input.reviewedByYou ?? [];
+    const result = queueMyWork({
+      sections,
+      toReview: sections.toReview.filter((row) => !reviewedByYou.includes(row)),
+      reviewedByYou,
+      reviewMoves: new Map((input.moves ?? []).map(([number, move]) => [url(number), move])),
+      workingUrls: new Set((input.working ?? []).map(url)),
+    });
+    return {
+      yours: result.yours.map(label),
+      agents: result.agents.map(label),
+      waiting: result.waiting.map(label),
+    };
+  };
+
+  it("puts what is quickest to finish first and sets agents' work apart", () => {
+    const moves = [
+      [20, "review"],
+      [21, "check-fixes"],
+      [22, "read"],
+      [23, "wait"],
+    ] as const;
+    expect(queue({ moves })).toEqual({
+      yours: [11, 22, 21, 10, 20, "ABC-2", "ABC-1"],
+      agents: [23],
+      waiting: [12, "ABC-3"],
+    });
+  });
+
+  it("sets a pull request apart while an agent fixes it, but never one ready to merge", () => {
+    const { yours, agents } = queue({ working: [10, 11, 12] });
+    expect(yours[0]).toBe(11);
+    expect(agents).toEqual([10]);
+  });
+
+  it("brings a reviewed pull request back only for a run started on it since", () => {
+    const row = sections.toReview.find((candidate) => label(candidate) === 20)!;
+    expect(queue({ reviewedByYou: [row], moves: [[20, "review"]] }).waiting).toContain(20);
+    expect(queue({ reviewedByYou: [row], moves: [[20, "read"]] }).yours).toContain(20);
+    expect(queue({ reviewedByYou: [row], moves: [[20, "wait"]] }).agents).toEqual([20]);
+  });
+});
+
+describe("titles", () => {
+  it("drops the commit type and ticket key in either order", () => {
+    expect(displayTitle("feat: [ABC-12] show the count", "ABC-\\d+")).toBe("Show the count");
+    expect(displayTitle("[ABC-12] fix(web)!: show the count", "ABC-\\d+")).toBe("Show the count");
+    expect(displayTitle("ABC-12: show the count", "ABC-\\d+")).toBe("Show the count");
+  });
+
+  it("keeps other prefixes, later keys and titles that would end up empty", () => {
+    expect(displayTitle("Note: follow up on ABC-12", "ABC-\\d+")).toBe("Note: follow up on ABC-12");
+    expect(displayTitle("[ABC-12]", "ABC-\\d+")).toBe("[ABC-12]");
+    expect(displayTitle("fix: show the count", "(")).toBe("Show the count");
+  });
+
+  it("uses the ticket title unless several own pull requests share the ticket", () => {
+    const { waiting } = deriveMyWorkSections({
+      config,
+      sprint: sprint([
+        ticket({ key: "ABC-1", title: "Shared story" }),
+        ticket({ key: "ABC-2", title: "Own story" }),
+      ]),
+      authored: [
+        pr({ number: 1, title: "feat: [ABC-1] first layer" }),
+        pr({ number: 2, title: "feat: [ABC-1] second layer" }),
+        pr({ number: 3, title: "feat: [ABC-2] only layer" }),
+      ],
+      reviewing: [],
+    });
+    const shared = sharedTicketKeys(waiting);
+    expect(
+      waiting
+        .filter((row) => row.kind === "pull-request")
+        .map((row) => rowTitle(row, config.ticketPattern, shared)),
+    ).toEqual(["First layer", "Second layer", "Own story"]);
   });
 });
