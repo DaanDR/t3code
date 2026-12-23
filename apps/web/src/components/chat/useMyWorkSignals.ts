@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { threadFollowsConnection } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ModelSelection, ProjectId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useEffectEvent, useRef } from "react";
 
@@ -121,6 +121,7 @@ export function useViewerReviews(
 export interface PullRequestThread {
   readonly id: ThreadId;
   readonly working: boolean;
+  readonly modelSelection: ModelSelection | null;
 }
 
 const pullRequestThreadsAtom = Atom.family((key: string) => {
@@ -146,7 +147,11 @@ const pullRequestThreadsAtom = Atom.family((key: string) => {
           const shell = get(
             environmentThreadShells.quietThreadShellAtom({ environmentId, threadId: thread.id }),
           );
-          return { id: thread.id, working: shell !== null && isThreadWorking(shell) };
+          return {
+            id: thread.id,
+            working: shell !== null && isThreadWorking(shell),
+            modelSelection: shell?.modelSelection ?? null,
+          };
         });
       const thread = candidates.find((candidate) => candidate.working) ?? candidates[0];
       if (thread !== undefined) threads.set(pullRequest.url, thread);

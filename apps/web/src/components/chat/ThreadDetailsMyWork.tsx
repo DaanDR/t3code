@@ -178,6 +178,11 @@ function MyWorkCard(props: {
     return () => window.clearInterval(timer);
   }, [refreshSprint]);
 
+  const resolveModel: CardContext["resolveModel"] = () =>
+    resolvePromptLinkModelSelection(readEnvironmentProviders(environmentId) ?? [], {
+      provider: config.model.provider.toLowerCase(),
+      model: config.model.model,
+    })?.selection ?? null;
   const handleNewThread = useNewThreadHandler();
   const launch: CardContext["launch"] = async (prompt) => {
     if (project === null) return null;
@@ -190,25 +195,22 @@ function MyWorkCard(props: {
       return null;
     }
     const store = useComposerDraftStore.getState();
-    const resolved = resolvePromptLinkModelSelection(
-      readEnvironmentProviders(environmentId) ?? [],
-      { provider: config.model.provider.toLowerCase(), model: config.model.model },
-    );
-    if (resolved !== null) {
-      store.setModelSelection(opened.draftId, resolved.selection, {
+    const modelSelection = resolveModel();
+    if (modelSelection !== null) {
+      store.setModelSelection(opened.draftId, modelSelection, {
         explicit: true,
         replaceOptions: true,
       });
     }
     const placed = store.getComposerDraft(opened.draftId)?.prompt === prompt;
     toastManager.add({
-      type: placed && resolved !== null ? "success" : "warning",
+      type: placed && modelSelection !== null ? "success" : "warning",
       title: placed ? gt`The prompt is in the composer` : gt`This draft already had text`,
       description: [
         placed
           ? gt`Read it over, then send.`
           : gt`Your text was kept, so the prompt was not added.`,
-        resolved === null
+        modelSelection === null
           ? gt`The configured model is not set up here, so your default is used.`
           : "",
       ]
@@ -223,13 +225,10 @@ function MyWorkCard(props: {
   });
   const launchAndSend: CardContext["launchAndSend"] = async (prompt) => {
     if (project === null) return null;
-    const resolved = resolvePromptLinkModelSelection(
-      readEnvironmentProviders(environmentId) ?? [],
-      { provider: config.model.provider.toLowerCase(), model: config.model.model },
-    );
+    const modelSelection = resolveModel();
     const baseBranch = resolveDefaultWorktreeBaseBranch(refsQuery.data?.refs ?? []);
     // Without the pinned model or a base branch the composer has to settle them, so it opens.
-    if (resolved === null || baseBranch === null) {
+    if (modelSelection === null || baseBranch === null) {
       const opened = await launch(prompt);
       return opened === null ? null : { threadId: opened.threadId, draftId: opened.draftId };
     }
@@ -260,7 +259,7 @@ function MyWorkCard(props: {
       input: {
         threadId,
         message: { messageId: newMessageId(), role: "user", text: prompt, attachments: [] },
-        modelSelection: resolved.selection,
+        modelSelection,
         titleSeed: title,
         runtimeMode,
         interactionMode: DEFAULT_INTERACTION_MODE,
@@ -269,7 +268,7 @@ function MyWorkCard(props: {
           createThread: {
             projectId: project.id,
             title,
-            modelSelection: resolved.selection,
+            modelSelection,
             runtimeMode,
             interactionMode: DEFAULT_INTERACTION_MODE,
             branch: baseBranch,
@@ -360,6 +359,7 @@ function MyWorkCard(props: {
     project,
     nowMs,
     threadRef: props.threadRef,
+    resolveModel,
     launch,
     launchAndSend,
     sharedTickets: sharedTicketKeys(authoredRows),

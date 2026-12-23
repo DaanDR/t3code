@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   PullRequestAction,
   PullRequestDetail,
@@ -380,6 +381,8 @@ export function usePullRequestCloseBatch(
 export interface PullRequestThreadTask {
   prompt: string;
   reviewComments?: ReadonlyArray<ReviewCommentContext>;
+  /** Replaces the model the composer would otherwise use. */
+  modelSelection?: ModelSelection | undefined;
 }
 
 export function writeHandoffToComposer(
@@ -394,6 +397,9 @@ export function writeHandoffToComposer(
   );
   store.setPrompt(target, next.prompt);
   store.setReviewComments(target, next.reviewComments);
+  if (task.modelSelection) {
+    store.setModelSelection(target, task.modelSelection, { explicit: true, replaceOptions: true });
+  }
 }
 
 type PreparedCheckout = Awaited<

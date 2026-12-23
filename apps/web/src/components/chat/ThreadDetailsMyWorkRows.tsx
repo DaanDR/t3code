@@ -1,5 +1,11 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, ProjectId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ModelSelection,
+  ProjectId,
+  ScopedThreadRef,
+  ThreadId,
+} from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { ChevronRightIcon, EllipsisIcon, LoaderCircleIcon } from "lucide-react";
@@ -37,6 +43,8 @@ export interface CardContext {
   readonly project: EnvironmentProject | null;
   readonly nowMs: number;
   readonly threadRef: ScopedThreadRef;
+  /** The configured model, or null when its provider is not set up here. */
+  readonly resolveModel: () => ModelSelection | null;
   readonly launch: (prompt: string) => Promise<{ draftId: DraftId; threadId: ThreadId } | null>;
   /** Starts a worktree thread and sends the prompt at once; falls back to a prefilled draft. */
   readonly launchAndSend: (
@@ -326,11 +334,16 @@ function PullRequestRow({ row, context, primary }: RowProps<"pull-request">) {
       number: pr.number,
       reason: fixReasonText(row.reason),
     });
+    const modelSelection = context.resolveModel() ?? undefined;
     if (thread) {
+      // A thread already on the model keeps its own options, such as effort.
+      const onModel =
+        thread.modelSelection?.instanceId === modelSelection?.instanceId &&
+        thread.modelSelection?.model === modelSelection?.model;
       await openThread(thread.id);
       writeHandoffToComposer(
         { environmentId: context.environmentId, threadId: thread.id },
-        { prompt },
+        { prompt, modelSelection: onModel ? undefined : modelSelection },
       );
       toastManager.add({
         type: "success",
@@ -339,7 +352,7 @@ function PullRequestRow({ row, context, primary }: RowProps<"pull-request">) {
       });
       return;
     }
-    await handoffs.startHandoff("my-work-fix", { prompt }, "worktree");
+    await handoffs.startHandoff("my-work-fix", { prompt, modelSelection }, "worktree");
   };
   const ticket = row.tickets[0];
   const ready = row.state === "ready-to-merge";
