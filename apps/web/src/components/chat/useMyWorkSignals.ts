@@ -18,6 +18,7 @@ import {
   resultBelongsToRun,
   reviewResultPath,
   viewerReviewOf,
+  type MyWorkPullRequest,
   type MyWorkRow,
   type ReviewKind,
   type ReviewResult,
@@ -46,15 +47,74 @@ const pullRequestInput = (key: PullRequestKey) => ({
   number: key.number,
 });
 
-const pullRequestKeyOf = (row: Exclude<MyWorkRow, { kind: "ticket" }>): PullRequestKey => ({
-  projectId: row.pr.projectId,
-  repository: row.pr.repository,
-  number: row.pr.number,
-  url: row.pr.url,
+const pullRequestKeyOf = (pr: MyWorkPullRequest): PullRequestKey => ({
+  projectId: pr.projectId,
+  repository: pr.repository,
+  number: pr.number,
+  url: pr.url,
 });
 
-const activityAtomOf = (environmentId: EnvironmentId, candidate: ReviewedCandidate) =>
-  pullRequestEnvironment.activity({ environmentId, input: pullRequestInput(candidate) });
+const activityAtomOf = (environmentId: EnvironmentId, key: PullRequestKey) =>
+  pullRequestEnvironment.activity({ environmentId, input: pullRequestInput(key) });
+
+function useRereadActivity(
+  environmentId: EnvironmentId,
+  pullRequests: ReadonlyArray<MyWorkPullRequest>,
+  refreshKey: number,
+) {
+  const updatedAtByUrl = new Map(pullRequests.map((pr) => [pr.url, pr.updatedAt]));
+  const seen = useRef({ refreshKey, updatedAtByUrl });
+  const rereadActivity = useEffectEvent((_version: string) => {
+    const previous = seen.current;
+    seen.current = { refreshKey, updatedAtByUrl };
+    for (const pr of pullRequests) {
+      const before = previous.updatedAtByUrl.get(pr.url);
+      const changed = before !== undefined && before !== pr.updatedAt;
+      if (changed || previous.refreshKey !== refreshKey) {
+        appAtomRegistry.refresh(activityAtomOf(environmentId, pullRequestKeyOf(pr)));
+      }
+    }
+  });
+  const version = JSON.stringify([refreshKey, ...updatedAtByUrl]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-reads reviews and commits from the host when a pull request changed or the card refreshes
+  useEffect(() => {
+    rereadActivity(version);
+  }, [version]);
+}
+
+const openThreadsAtom = Atom.family((key: string) => {
+  const { environmentId, pullRequests } = JSON.parse(key) as {
+    readonly environmentId: EnvironmentId;
+    readonly pullRequests: ReadonlyArray<PullRequestKey>;
+  };
+  return Atom.make((get) => {
+    const counts = new Map<string, number>();
+    for (const pullRequest of pullRequests) {
+      const activity = AsyncResult.getOrElse(
+        get(activityAtomOf(environmentId, pullRequest)),
+        () => null,
+      );
+      if (activity === null) continue;
+      counts.set(
+        pullRequest.url,
+        activity.reviewThreads.filter((thread) => !thread.isResolved).length,
+      );
+    }
+    return counts as ReadonlyMap<string, number>;
+  }).pipe(Atom.withLabel(`my-work:open-threads:${key}`));
+});
+
+/** Unresolved review threads on the viewer's approved pull requests, by url once read. */
+export function useOpenThreads(
+  environmentId: EnvironmentId,
+  authored: ReadonlyArray<MyWorkPullRequest>,
+  refreshKey: number,
+): ReadonlyMap<string, number> {
+  const approved = authored.filter((pr) => !pr.isDraft && pr.reviewDecision === "approved");
+  useRereadActivity(environmentId, approved, refreshKey);
+  const pullRequests = approved.map(pullRequestKeyOf);
+  return useAtomValue(openThreadsAtom(JSON.stringify({ environmentId, pullRequests })));
+}
 
 const NO_VIEWER_REVIEWS: ReadonlyMap<string, ViewerReview> = new Map();
 const noViewerReviewsAtom = Atom.make(NO_VIEWER_REVIEWS);
@@ -89,28 +149,13 @@ export function useViewerReviews(
   refreshKey: number,
 ): ReadonlyMap<string, ViewerReview> {
   const candidates = rows.flatMap((row): ReadonlyArray<ReviewedCandidate> =>
-    row.kind === "review" ? [{ ...pullRequestKeyOf(row), requested: row.requested }] : [],
+    row.kind === "review" ? [{ ...pullRequestKeyOf(row.pr), requested: row.requested }] : [],
   );
-  const updatedAtByUrl = new Map(
-    rows.flatMap((row) => (row.kind === "review" ? [[row.pr.url, row.pr.updatedAt]] : [])),
+  useRereadActivity(
+    environmentId,
+    rows.flatMap((row) => (row.kind === "review" ? [row.pr] : [])),
+    refreshKey,
   );
-  const seen = useRef({ refreshKey, updatedAtByUrl });
-  const rereadActivity = useEffectEvent((_version: string) => {
-    const previous = seen.current;
-    seen.current = { refreshKey, updatedAtByUrl };
-    for (const candidate of candidates) {
-      const before = previous.updatedAtByUrl.get(candidate.url);
-      const changed = before !== undefined && before !== updatedAtByUrl.get(candidate.url);
-      if (changed || previous.refreshKey !== refreshKey) {
-        appAtomRegistry.refresh(activityAtomOf(environmentId, candidate));
-      }
-    }
-  });
-  const version = JSON.stringify([refreshKey, ...updatedAtByUrl]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-reads reviews and commits from the host when a pull request changed or the card refreshes
-  useEffect(() => {
-    rereadActivity(version);
-  }, [version]);
   return useAtomValue(
     viewer === null || candidates.length === 0
       ? noViewerReviewsAtom
@@ -166,7 +211,7 @@ export function usePullRequestThreads(
   rows: ReadonlyArray<MyWorkRow>,
 ): ReadonlyMap<string, PullRequestThread> {
   const pullRequests = rows.flatMap((row) =>
-    row.kind === "pull-request" ? [pullRequestKeyOf(row)] : [],
+    row.kind === "pull-request" ? [pullRequestKeyOf(row.pr)] : [],
   );
   return useAtomValue(pullRequestThreadsAtom(JSON.stringify({ environmentId, pullRequests })));
 }

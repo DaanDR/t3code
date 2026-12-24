@@ -90,7 +90,13 @@ export interface MyWorkPullRequest {
 }
 
 export type NeedsYouReason = "conflicting" | "checks-failing" | "changes-requested";
-export type PullRequestRowState = "draft" | "ready-to-merge" | "approved" | "in-review";
+export type PullRequestRowState =
+  | "draft"
+  | "ready-to-merge"
+  | "open-comments"
+  | "approved"
+  | "needs-approval"
+  | "in-review";
 
 export type MyWorkRow =
   | {
@@ -99,6 +105,8 @@ export type MyWorkRow =
       readonly tickets: ReadonlyArray<SprintTicket>;
       readonly reason: NeedsYouReason | null;
       readonly state: PullRequestRowState;
+      /** Unresolved review threads, only read once somebody approved. */
+      readonly openThreads: number;
     }
   | {
       readonly kind: "review";
@@ -139,14 +147,23 @@ export function needsYouReason(pr: MyWorkPullRequest): NeedsYouReason | null {
   return null;
 }
 
-/** `openHeads` are the branches of open pull requests: one stacked on those cannot merge yet. */
 export function pullRequestRowState(
   pr: MyWorkPullRequest,
-  openHeads: ReadonlySet<string>,
+  input: {
+    /** The branches of open pull requests: one stacked on those cannot merge yet. */
+    readonly openHeads: ReadonlySet<string>;
+    readonly hostApprovedUrls: ReadonlySet<string> | null;
+    readonly openThreads: number | undefined;
+  },
 ): PullRequestRowState {
+  const { openHeads, hostApprovedUrls, openThreads } = input;
   if (pr.isDraft) return "draft";
   if (pr.reviewDecision !== "approved") return "in-review";
+  if (openThreads !== undefined && openThreads > 0) return "open-comments";
+  if (hostApprovedUrls?.has(pr.url) === false) return "needs-approval";
   const ready =
+    hostApprovedUrls !== null &&
+    openThreads !== undefined &&
     pr.mergeability === "mergeable" &&
     pr.rebaseRequired !== true &&
     pr.checksState !== "failing" &&
@@ -173,6 +190,13 @@ export function deriveMyWorkSections(input: {
   readonly viewerLogin?: string | null;
   /** Pull requests a review was started on from the card, kept whatever their ticket. */
   readonly reviewedUrls?: ReadonlySet<string>;
+  /**
+   * Own pull requests the host itself counts as approved. `reviewDecision` also says approved for
+   * an old approval the host no longer counts. Until this is read, nothing is ready to merge.
+   */
+  readonly hostApprovedUrls?: ReadonlySet<string> | null;
+  /** Unresolved review threads by url. One that is missing is not read yet. */
+  readonly openThreads?: ReadonlyMap<string, number>;
 }): MyWorkSections {
   const tickets = input.sprint?.tickets ?? [];
   const ticketByKey = new Map(tickets.map((ticket) => [ticket.key.toUpperCase(), ticket]));
@@ -190,12 +214,18 @@ export function deriveMyWorkSections(input: {
   const prRows = [...input.authored].sort(newestFirst).map((pr) => {
     const chain = chainOf(pr);
     for (const ticket of chain) attached.add(ticket.key.toUpperCase());
+    const openThreads = input.openThreads?.get(pr.url);
     return {
       kind: "pull-request" as const,
       pr,
       tickets: chain,
       reason: needsYouReason(pr),
-      state: pullRequestRowState(pr, openHeads),
+      state: pullRequestRowState(pr, {
+        openHeads,
+        hostApprovedUrls: input.hostApprovedUrls ?? null,
+        openThreads,
+      }),
+      openThreads: openThreads ?? 0,
     };
   });
 
@@ -253,7 +283,8 @@ export function deriveMyWorkSections(input: {
   });
 
   const isReady = (row: (typeof prRows)[number]) => row.state === "ready-to-merge";
-  const isRaised = (row: (typeof prRows)[number]) => row.reason !== null && !row.pr.isDraft;
+  const isRaised = (row: (typeof prRows)[number]) =>
+    (row.reason !== null && !row.pr.isDraft) || row.state === "open-comments";
   return {
     needsYou: [
       ...prRows.filter(isReady),

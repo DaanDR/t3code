@@ -373,16 +373,33 @@ function PullRequestRow({ row, context, primary }: RowProps<"pull-request">) {
       ? gt`Ready to merge`
       : raised && reasonLabel !== null
         ? reasonLabel
-        : row.state === "draft"
-          ? gt`Draft`
-          : row.state === "approved"
-            ? gt`Approved`
-            : gt`In review`;
+        : row.state === "open-comments"
+          ? row.openThreads === 1
+            ? gt`1 open comment`
+            : gt`${{ count: row.openThreads }} open comments`
+          : row.state === "needs-approval"
+            ? gt`Needs approval`
+            : row.state === "draft"
+              ? gt`Draft`
+              : row.state === "approved"
+                ? gt`Approved`
+                : gt`In review`;
   const opensThread = working && thread !== null;
   const fixes = !opensThread && row.reason !== null && context.project !== null;
+  const opensPr = ready || (row.state === "open-comments" && !fixes);
   return (
     <RowFrame
-      tone={working ? "muted" : ready ? "success" : raised ? "destructive" : "muted"}
+      tone={
+        working
+          ? "muted"
+          : ready
+            ? "success"
+            : raised
+              ? "destructive"
+              : row.state === "open-comments"
+                ? "warning"
+                : "muted"
+      }
       title={rowTitle(row, context.config.ticketPattern, context.sharedTickets)}
       status={status}
       agentWorking={working}
@@ -396,15 +413,20 @@ function PullRequestRow({ row, context, primary }: RowProps<"pull-request">) {
           ) : null}
           <Dot />
           <span>#{pr.number}</span>
-          <Dot />
-          <span>{formatAge(pr.updatedAt, context.nowMs)}</span>
+          {/* The wider button leaves no room for the age next to the whole status. */}
+          {opensPr && !opensThread ? null : (
+            <>
+              <Dot />
+              <span>{formatAge(pr.updatedAt, context.nowMs)}</span>
+            </>
+          )}
         </>
       }
       onOpen={(event) => openPrLink(event, pr.url)}
       action={
         opensThread ? (
           <ActionButton onClick={() => void openThread(thread.id)}>{gt`Open`}</ActionButton>
-        ) : ready ? (
+        ) : opensPr ? (
           <ActionButton primary={primary} onClick={(event) => openPrLink(event, pr.url)}>
             {gt`Open PR`}
           </ActionButton>

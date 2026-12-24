@@ -61,7 +61,12 @@ import {
 } from "./myWork.logic";
 import { useMyWorkStore } from "./myWorkStore";
 import { MyWorkFold, MyWorkRowList, type CardContext } from "./ThreadDetailsMyWorkRows";
-import { usePullRequestThreads, useStartedReviews, useViewerReviews } from "./useMyWorkSignals";
+import {
+  useOpenThreads,
+  usePullRequestThreads,
+  useStartedReviews,
+  useViewerReviews,
+} from "./useMyWorkSignals";
 
 const SPRINT_REFRESH_MS = 5 * 60_000;
 const SPRINT_SYNC_POLL_MS = 4_000;
@@ -136,6 +141,20 @@ function MyWorkCard(props: {
       ? pullRequestEnvironment.list({
           environmentId,
           input: { state: "open", involvement: "authored", projectId: project.id },
+        })
+      : null,
+  );
+  // The host answers this filter with its own verdict, which the rows' review decision can miss.
+  const approvedQuery = useEnvironmentQuery(
+    project
+      ? pullRequestEnvironment.list({
+          environmentId,
+          input: {
+            state: "open",
+            involvement: "authored",
+            projectId: project.id,
+            filters: { review: "approved" },
+          },
         })
       : null,
   );
@@ -315,10 +334,16 @@ function MyWorkCard(props: {
   const reviewedUrls = new Set(
     Object.entries(reviewThreadsByUrl).map(([key, thread]) => key.slice(thread.kind.length + 1)),
   );
+  const authored = (authoredQuery.data?.entries ?? []).map(toMyWorkPullRequest);
+  const openThreads = useOpenThreads(environmentId, authored, refreshKey);
   const sections = deriveMyWorkSections({
     config,
     sprint: sprintFile,
-    authored: (authoredQuery.data?.entries ?? []).map(toMyWorkPullRequest),
+    authored,
+    hostApprovedUrls: approvedQuery.data
+      ? new Set(approvedQuery.data.entries.map((entry) => entry.url))
+      : null,
+    openThreads,
     reviewing: (reviewingQuery.data?.entries ?? []).map(toMyWorkPullRequest),
     team: (teamQuery.data?.entries ?? []).map(toMyWorkPullRequest),
     viewerLogin,
@@ -371,6 +396,7 @@ function MyWorkCard(props: {
   const refreshAll = () => {
     sprintQuery.refresh();
     authoredQuery.refresh();
+    approvedQuery.refresh();
     reviewingQuery.refresh();
     teamQuery.refresh();
     setRefreshKey((key) => key + 1);
@@ -386,6 +412,7 @@ function MyWorkCard(props: {
   const syncSprint = async () => {
     if (syncRequest === undefined || syncing) return;
     authoredQuery.refresh();
+    approvedQuery.refresh();
     reviewingQuery.refresh();
     teamQuery.refresh();
     setRefreshKey((key) => key + 1);

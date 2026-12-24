@@ -71,6 +71,23 @@ function pr(
   };
 }
 
+/** What the host answers by number; threads it does not name are all resolved. */
+const hostSays = (answer: {
+  approved: ReadonlyArray<number>;
+  openThreads?: Readonly<Record<number, number>>;
+}) => ({
+  hostApprovedUrls: new Set(answer.approved.map((number) => pr({ number }).url)),
+  openThreads: new Map(
+    Array.from({ length: 9 }, (_, number) => [
+      pr({ number }).url,
+      answer.openThreads?.[number] ?? 0,
+    ]),
+  ),
+});
+
+const rows = (list: ReadonlyArray<MyWorkRow>) =>
+  list.map((row) => (row.kind === "pull-request" ? [row.pr.number, row.state] : null));
+
 const sprint = (tickets: ReadonlyArray<SprintTicket>): SprintFile => ({
   generatedAt: "2026-01-10T12:00:00.000Z",
   sprint: { name: "Team | Sprint 1", startDate: null, endDate: "2026-01-20T23:00:00.000Z" },
@@ -137,9 +154,8 @@ describe("deriveMyWorkSections", () => {
       ],
       reviewing: [],
       team: [pr({ number: 90, authorLogin: "alice" })],
+      ...hostSays({ approved: [2, 3, 4, 5, 6, 7, 8] }),
     });
-    const rows = (list: ReadonlyArray<MyWorkRow>) =>
-      list.map((row) => (row.kind === "pull-request" ? [row.pr.number, row.state] : null));
     expect(rows(sections.needsYou)).toEqual([
       [2, "ready-to-merge"],
       [1, "in-review"],
@@ -152,6 +168,27 @@ describe("deriveMyWorkSections", () => {
       [6, "approved"],
       [7, "draft"],
     ]);
+  });
+
+  it("only trusts an approval the host counts, with every review thread resolved", () => {
+    const approved = (number: number) => pr({ number, reviewDecision: "approved" });
+    const authored = [approved(1), approved(2), approved(3), approved(4)];
+    const input = { config, sprint: null, authored, reviewing: [] };
+
+    const sections = deriveMyWorkSections({
+      ...input,
+      ...hostSays({ approved: [1, 3], openThreads: { 3: 2, 4: 7 } }),
+    });
+    expect(rows(sections.needsYou)).toEqual([
+      [1, "ready-to-merge"],
+      [3, "open-comments"],
+      [4, "open-comments"],
+    ]);
+    expect(rows(sections.waiting)).toEqual([[2, "needs-approval"]]);
+
+    const unread = deriveMyWorkSections(input);
+    expect(unread.needsYou).toEqual([]);
+    expect(rows(unread.waiting)).toEqual([1, 2, 3, 4].map((number) => [number, "approved"]));
   });
 
   it("chains a sprint ticket to the pull request that names it, instead of listing it twice", () => {
@@ -798,6 +835,8 @@ describe("queueMyWork", () => {
     reviewing: [20, 21, 22, 23].map((number) =>
       pr({ number, ...other, viewerReviewRequested: true }),
     ),
+    hostApprovedUrls: new Set([url(11)]),
+    openThreads: new Map([[url(11), 0]]),
   });
   const queue = (input: {
     moves?: ReadonlyArray<readonly [number, ReviewMove]>;
