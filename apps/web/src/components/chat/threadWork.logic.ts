@@ -94,30 +94,63 @@ export function sessionStatus(thread: EnvironmentThreadShell): SessionStatus | n
 const PREVIEW_SOURCE_LENGTH = 2_000;
 const PREVIEW_LENGTH = 240;
 
-/** The first line of prose in a message, without its Markdown. Null when there is none. */
-export function messagePreview(text: string): string | null {
-  const lines = text
-    .slice(0, PREVIEW_SOURCE_LENGTH)
+/** The lines of a message that hold words, without code blocks and tables. */
+const proseLines = (text: string) =>
+  text
     .replace(/```[\s\S]*?(?:```|$)/g, "")
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => /[\p{L}\p{N}]/u.test(line) && !line.startsWith("|"));
+
+const withoutMarker = (line: string) => line.replace(/^(?:#+|>|[-*+]|\d+[.)])\s+/, "");
+const withoutLinks = (line: string) => line.replace(/!?\[([^[\]]*)\]\([^()\s]*\)/g, "$1");
+const withoutEmphasis = (line: string) => line.replace(/\*\*|__|`/g, "").trim();
+
+/** The first line of prose in a message, without its Markdown. Null when there is none. */
+export function messagePreview(text: string): string | null {
+  const lines = proseLines(text.slice(0, PREVIEW_SOURCE_LENGTH));
   const line = lines.find((candidate) => !candidate.startsWith("#")) ?? lines[0];
   if (line === undefined) return null;
-  const plain = line
-    .replace(/^(?:#+|>|[-*+]|\d+[.)])\s+/, "")
-    .replace(/!?\[([^[\]]*)\]\([^()\s]*\)/g, "$1")
-    .replace(/\*\*|__|`/g, "")
-    .trim();
+  const plain = withoutEmphasis(withoutLinks(withoutMarker(line)));
   return plain === "" ? null : plain.slice(0, PREVIEW_LENGTH);
+}
+
+/** How many lines from the end a question can be and still be what the reply leaves open. */
+const CLOSING_LINES = 3;
+// Stands in for the question marks of quoted text and code, which ask the reader nothing.
+const QUOTED_MARK = "\uE000";
+
+function questionsIn(line: string): ReadonlyArray<string> {
+  return withoutLinks(withoutMarker(line))
+    .replace(/`[^`]*`|"[^"]*"|[“„][^“”]*[“”]/g, (quoted) => quoted.replaceAll("?", QUOTED_MARK))
+    .replace(/\*\*|__|`/g, "")
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => sentence.endsWith("?"))
+    .map((sentence) => sentence.replaceAll(QUOTED_MARK, "?").trim().slice(0, PREVIEW_LENGTH));
+}
+
+/**
+ * The questions a reply ends on. Agents often ask in plain text instead of with a question card,
+ * and may still add a line after it. A list of questions counts as a whole.
+ */
+export function closingQuestions(text: string): ReadonlyArray<string> {
+  const lines = proseLines(text)
+    .filter((line) => !line.startsWith(">"))
+    .map(questionsIn);
+  let first = lines.findIndex(
+    (questions, index) => index >= lines.length - CLOSING_LINES && questions.length > 0,
+  );
+  if (first === -1) return [];
+  while ((lines[first - 1]?.length ?? 0) > 0) first -= 1;
+  return lines.slice(first).flat();
 }
 
 /**
  * The newest finished reply, or the user's own message while nothing answers it yet. Messages the
  * app writes, such as a background task's result, say nothing about the session.
  */
-export function selectSessionMessage(structure: ThreadStructure | null): string | null {
-  const message = structure?.messages.findLast(
+const latestSessionMessage = (structure: ThreadStructure | null) =>
+  structure?.messages.findLast(
     (candidate) =>
       candidate.role !== "system" &&
       !candidate.streaming &&
@@ -127,7 +160,29 @@ export function selectSessionMessage(structure: ThreadStructure | null): string 
       candidate.workflowScript !== true &&
       messagePreview(candidate.text) !== null,
   );
+
+export function selectSessionMessage(structure: ThreadStructure | null): string | null {
+  const message = latestSessionMessage(structure);
   return message === undefined ? null : messagePreview(message.text);
+}
+
+/** The text of the newest reply, and null once the user has written after it. */
+export function selectUnansweredReply(structure: ThreadStructure | null): string | null {
+  const message = latestSessionMessage(structure);
+  return message?.role === "assistant" ? message.text : null;
+}
+
+/** A turn that ended on questions needs the user, even though the agent finished its run. */
+export function withClosingQuestions(
+  status: SessionStatus,
+  thread: Pick<EnvironmentThreadShell, "runtime">,
+  questions: ReadonlyArray<string>,
+): SessionStatus {
+  const ended =
+    status.state === "done" || (status.state === "waiting" && thread.runtime?.status === "idle");
+  return ended && questions.length > 0
+    ? { ...status, state: "needs-you", answerable: true }
+    : status;
 }
 
 /** The one line that says what the session is about right now. */

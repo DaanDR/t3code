@@ -35,12 +35,15 @@ import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ActionButton, FoldButton } from "./ThreadDetailsMyWorkRows";
 import { selectPendingRequests } from "./threadSelections";
 import {
+  closingQuestions,
   currentTask,
   selectSessionMessage,
+  selectUnansweredReply,
   sessionHeadline,
   sessionPullRequests,
   sessionStatus,
   shortMachineName,
+  withClosingQuestions,
   type SessionPullRequestState,
   type SessionState,
 } from "./threadWork.logic";
@@ -69,7 +72,7 @@ const BUSY_STATES: ReadonlySet<SessionState> = new Set([
   "connecting",
   "offline",
 ]);
-const NEXT_STEPS = 3;
+const LISTED_LINES = 3;
 
 interface PullRequestLine {
   readonly number: number;
@@ -154,20 +157,26 @@ function SessionStatusRow({
   const machine = useEnvironmentLabel(threadRef.environmentId);
   const requests = useThreadStructureValue(threadRef, selectPendingRequests);
   const message = useThreadStructureValue(threadRef, selectSessionMessage);
-  const status = sessionStatus(thread);
-  if (status === null) return null;
+  const reply = useThreadStructureValue(threadRef, selectUnansweredReply);
+  const runStatus = sessionStatus(thread);
+  if (runStatus === null) return null;
 
+  const questions = reply === null ? [] : closingQuestions(reply);
+  const status = withClosingQuestions(runStatus, thread, questions);
   const { state, since } = status;
-  const task = taskList === null || !BUSY_STATES.has(state) ? null : currentTask(taskList);
+  const asksInReply = status !== runStatus;
+  const task =
+    taskList === null || asksInReply || !BUSY_STATES.has(state) ? null : currentTask(taskList);
   const approval = requests?.approvals[0];
   const tasks = thread.pendingBackgroundTasks;
   const headline = sessionHeadline({
     state,
-    question:
-      requests?.userInputs[0]?.questions[0]?.question ??
-      approval?.reason ??
-      approval?.detail ??
-      null,
+    question: asksInReply
+      ? (questions[0] ?? null)
+      : (requests?.userInputs[0]?.questions[0]?.question ??
+        approval?.reason ??
+        approval?.detail ??
+        null),
     error: thread.runtime?.lastError ?? null,
     background:
       (tasks.find((candidate) => candidate.needsUserAction === true) ?? tasks[0])?.description ??
@@ -207,7 +216,7 @@ function SessionStatusRow({
   ]
     .filter((fact) => fact !== null)
     .join(" · ");
-  const next = task?.next ?? [];
+  const listed = asksInReply ? questions.slice(1) : (task?.next ?? []);
   return (
     <div
       className={cn(
@@ -234,29 +243,43 @@ function SessionStatusRow({
           text={headline}
           render={
             <p
-              className="mt-1 line-clamp-2 text-sm leading-snug wrap-anywhere text-foreground"
+              className={cn(
+                "mt-1 text-sm leading-snug wrap-anywhere text-foreground",
+                state === "needs-you" ? "line-clamp-5" : "line-clamp-2",
+              )}
               dir="auto"
             />
           }
         />
       )}
-      {next.length > 0 ? (
+      {listed.length > 0 ? (
         <ul
-          aria-label={gt`Next steps`}
+          aria-label={asksInReply ? gt`More questions` : gt`Next steps`}
           data-thread-details-session-list
-          className="mt-1.5 flex flex-col gap-0.5 text-muted-foreground"
+          className={cn(
+            "mt-1.5 flex flex-col gap-0.5",
+            asksInReply ? "text-foreground/80" : "text-muted-foreground",
+          )}
         >
-          {next.slice(0, NEXT_STEPS).map((text, index) => (
-            // oxlint-disable-next-line react/no-array-index-key -- steps can repeat their text and hold no state
+          {listed.slice(0, LISTED_LINES).map((text, index) => (
+            // oxlint-disable-next-line react/no-array-index-key -- lines can repeat their text and hold no state
             <li key={index} className="flex min-w-0 gap-2">
               <span aria-hidden className="shrink-0 opacity-60">
-                ○
+                {asksInReply ? "?" : "○"}
               </span>
-              <FullText text={text} render={<span className="min-w-0 truncate" dir="auto" />} />
+              <FullText
+                text={text}
+                render={
+                  <span
+                    className={cn("min-w-0", asksInReply ? "line-clamp-2" : "truncate")}
+                    dir="auto"
+                  />
+                }
+              />
             </li>
           ))}
-          {next.length > NEXT_STEPS ? (
-            <li className="ps-4.5">{gt`and ${{ count: next.length - NEXT_STEPS }} more`}</li>
+          {listed.length > LISTED_LINES ? (
+            <li className="ps-4.5">{gt`and ${{ count: listed.length - LISTED_LINES }} more`}</li>
           ) : null}
         </ul>
       ) : null}

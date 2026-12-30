@@ -3,14 +3,17 @@ import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  closingQuestions,
   currentTask,
   messagePreview,
   selectSessionMessage,
+  selectUnansweredReply,
   sessionHeadline,
   sessionPullRequests,
   sessionPullRequestState,
   sessionStatus,
   shortMachineName,
+  withClosingQuestions,
 } from "./threadWork.logic";
 
 const link = (snapshot: object | null) =>
@@ -70,6 +73,52 @@ describe("thread work", () => {
     } as unknown as ThreadStructure;
     expect(selectSessionMessage(structure)).toBe("Fixed.");
     expect(selectSessionMessage(null)).toBeNull();
+  });
+
+  it("finds the questions a reply ends on, with a remark after them", () => {
+    expect(
+      closingQuestions(
+        '**2. Can we store it?** ([comment](https://a.b/c))\n\nNot a blocker.\n\n**Your call:**\n1. Keep "no article", or restore the fallback?\n2. Add the type in this PR?\n\nIf you agree, I will build it.',
+      ),
+    ).toEqual(['Keep "no article", or restore the fallback?', "Add the type in this PR?"]);
+    expect(
+      closingQuestions("1. V2 or V3? I recommend V2.\n2. Is that order fine?\n\nThen I plan."),
+    ).toEqual(["V2 or V3?", "Is that order fine?"]);
+    expect(closingQuestions("- One?\n- Two?\n- Three?\n- Four?\n- Five?")).toHaveLength(5);
+    expect(closingQuestions("Done. **Can I post `a?b`, with the images?**")).toEqual([
+      "Can I post a?b, with the images?",
+    ]);
+  });
+
+  it.each([
+    ["far from the end", "Which light?\n\nIt has none.\n\nAll were green.\n\nIt works now."],
+    ["quoted", 'I posted "Any update on this?" on the ticket. Sam gets a notification.'],
+    ["for someone else", "> Who can review this?\n\nI have not sent it."],
+    ["in code or a link", "Use `a ? b : c`.\n\nSee https://a.b/c?d=1 or [this](https://a.b/?q=1)."],
+  ])("leaves out a question that is %s", (_, text) => {
+    expect(closingQuestions(text)).toEqual([]);
+  });
+
+  it("needs the user when a finished turn ended on a question", () => {
+    const at = (state: "done" | "waiting" | "working" | "stopped") =>
+      ({ state, since: null, answerable: false }) as const;
+    const state = (from: Parameters<typeof at>[0], runtime: string, questions = ["Ship it?"]) =>
+      withClosingQuestions(at(from), thread({ runtime: { status: runtime } }), questions).state;
+    expect(state("done", "ready")).toBe("needs-you");
+    expect(state("done", "ready", [])).toBe("done");
+    expect(state("waiting", "idle")).toBe("needs-you");
+    expect(state("waiting", "running")).toBe("waiting");
+    expect(state("working", "running")).toBe("working");
+    expect(state("stopped", "ready")).toBe("stopped");
+  });
+
+  it("has no unanswered reply once the user has written back", () => {
+    const structure = (...roles: string[]) =>
+      ({
+        messages: roles.map((role) => ({ role, streaming: false, text: `${role}?` })),
+      }) as unknown as ThreadStructure;
+    expect(selectUnansweredReply(structure("user", "assistant"))).toBe("assistant?");
+    expect(selectUnansweredReply(structure("user", "assistant", "user"))).toBeNull();
   });
 
   it("puts what blocks the session before what it said last", () => {
