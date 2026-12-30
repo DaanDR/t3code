@@ -1,4 +1,5 @@
-import type { PullRequestReviewDecision, ThreadPullRequestLink } from "@t3tools/contracts";
+import type { PullRequestReviewDecision } from "@t3tools/contracts/pullRequest";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 
 import type { TaskListPlan } from "../../session-logic";
 

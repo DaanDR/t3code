@@ -1,13 +1,12 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { resolvePromptLinkModelSelection } from "@t3tools/client-runtime/prompt-links";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
-import {
-  AuthFilesystemWriteScope,
-  DEFAULT_SERVER_SETTINGS,
-  type EnvironmentId,
-  type PullRequestListEntry,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { resolveDefaultWorktreeBaseBranch } from "@t3tools/client-runtime/state/vcs";
+import { AuthFilesystemWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PullRequestListEntry } from "@t3tools/contracts/pullRequest";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   isAtomCommandInterrupted,
@@ -35,7 +34,6 @@ import { vcsEnvironment } from "../../state/vcs";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { DEFAULT_INTERACTION_MODE } from "../../types";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
-import { resolveDefaultWorktreeBaseBranch } from "../BranchToolbar.logic";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";

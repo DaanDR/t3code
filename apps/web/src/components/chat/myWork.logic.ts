@@ -1,4 +1,4 @@
-import type { PullRequestActivity } from "@t3tools/contracts";
+import type { PullRequestActivity } from "@t3tools/contracts/pullRequest";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
