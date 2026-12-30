@@ -24,6 +24,8 @@ import { useLayoutEffect, useState } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { observeResize } from "~/lib/observeResize";
+import { useAskingThreadKeys } from "../../state/threadQuestions";
+import { resolveAskingRowStatus } from "../chat/threadWork.logic";
 import { useUiStateStore } from "../../uiStateStore";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
@@ -105,16 +107,21 @@ const UNREAD_DONE_RANK = 6;
 function resolveHeadingStatus(
   members: readonly Thread[],
   localLastVisitedAtById: Readonly<Record<string, string>>,
+  askingThreadKeys: ReadonlySet<string>,
 ) {
   let best: { status: ThreadListStatus; unread: boolean; goal: boolean; rank: number } | null =
     null;
   for (const thread of members) {
+    const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
     const lastVisitedAt = resolveThreadLastVisitedAt(
       thread.lastVisitedAt,
-      localLastVisitedAtById[scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))],
+      localLastVisitedAtById[threadKey],
     );
     const row = { ...thread, lastVisitedAt };
-    const status = resolveThreadListRowStatus(row);
+    const status = resolveAskingRowStatus(
+      resolveThreadListRowStatus(row),
+      askingThreadKeys.has(threadKey),
+    );
     const unread = status === "ready" && hasUnseenCompletion(row);
     const rank =
       status === "ready" ? (unread ? UNREAD_DONE_RANK : undefined) : HEADING_STATUS_RANK[status];
@@ -313,8 +320,9 @@ export function SidebarThreadGroup(props: {
   const localLastVisitedAtById = useUiStateStore((state) =>
     collapsed ? state.threadLastVisitedAtById : null,
   );
+  const askingThreadKeys = useAskingThreadKeys(collapsed && !settled && !snoozed ? members : []);
   const headingStatus = localLastVisitedAtById
-    ? resolveHeadingStatus(members, localLastVisitedAtById)
+    ? resolveHeadingStatus(members, localLastVisitedAtById, askingThreadKeys)
     : null;
   const status = headingStatus
     ? resolveThreadStatusPresentation(gt, { ...headingStatus, woke: false })

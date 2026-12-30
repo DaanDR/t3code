@@ -148,6 +148,8 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
+import { useAskingThreadKeys } from "../../state/threadQuestions";
+import { resolveAskingRowStatus } from "../chat/threadWork.logic";
 import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
@@ -853,9 +855,13 @@ export function resolveSidebarThreadStatus(
   lastVisitedAt: string | undefined,
   wokeAt: string | null,
   gt: ReturnType<typeof useGT>,
+  asksInReply = false,
 ) {
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const status = resolveAskingRowStatus(
+    resolveThreadListRowStatus({ ...thread, lastVisitedAt }),
+    asksInReply,
+  );
   const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const isWoke =
@@ -1155,11 +1161,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
+  // A snoozed or settled thread is set aside, and a preview's sample thread has no messages.
+  const askingThreadKeys = useAskingThreadKeys(
+    props.preview || variantAction !== "settle" ? [] : [thread],
+  );
   const { isUnread, status, isWoke, topStatus } = resolveSidebarThreadStatus(
     thread,
     lastVisitedAt,
     props.wokeAt,
     gt,
+    askingThreadKeys.has(threadKey),
   );
   const shouldRecede = shouldRecedeThreadListRow({
     status,

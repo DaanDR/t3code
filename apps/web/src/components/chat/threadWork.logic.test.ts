@@ -6,6 +6,7 @@ import {
   closingQuestions,
   currentTask,
   messagePreview,
+  resolveAskingRowStatus,
   selectSessionMessage,
   selectUnansweredReply,
   sessionHeadline,
@@ -110,6 +111,14 @@ describe("thread work", () => {
     expect(state("waiting", "running")).toBe("waiting");
     expect(state("working", "running")).toBe("working");
     expect(state("stopped", "ready")).toBe("stopped");
+  });
+
+  it("shows a question in a sidebar row unless something more urgent holds the row", () => {
+    expect(resolveAskingRowStatus("ready", true)).toBe("input");
+    expect(resolveAskingRowStatus("waiting", true)).toBe("input");
+    expect(resolveAskingRowStatus("ready", false)).toBe("ready");
+    expect(resolveAskingRowStatus("working", true)).toBe("working");
+    expect(resolveAskingRowStatus("approval", true)).toBe("approval");
   });
 
   it("has no unanswered reply once the user has written back", () => {

@@ -3,7 +3,10 @@ import {
   type EnvironmentThreadShell,
   type ThreadStructure,
 } from "@t3tools/client-runtime/state/models";
-import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
+import {
+  resolveThreadListStatus,
+  type ThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 
 import type { TaskListPlan } from "../../session-logic";
@@ -149,7 +152,7 @@ export function closingQuestions(text: string): ReadonlyArray<string> {
  * The newest finished reply, or the user's own message while nothing answers it yet. Messages the
  * app writes, such as a background task's result, say nothing about the session.
  */
-const latestSessionMessage = (structure: ThreadStructure | null) =>
+const latestSessionMessage = (structure: Pick<ThreadStructure, "messages"> | null) =>
   structure?.messages.findLast(
     (candidate) =>
       candidate.role !== "system" &&
@@ -167,10 +170,18 @@ export function selectSessionMessage(structure: ThreadStructure | null): string 
 }
 
 /** The text of the newest reply, and null once the user has written after it. */
-export function selectUnansweredReply(structure: ThreadStructure | null): string | null {
+export function selectUnansweredReply(
+  structure: Pick<ThreadStructure, "messages"> | null,
+): string | null {
   const message = latestSessionMessage(structure);
   return message?.role === "assistant" ? message.text : null;
 }
+
+/** Whether the agent finished its turn, though its background work may still run. */
+export const turnEnded = (
+  { state }: Pick<SessionStatus, "state">,
+  thread: Pick<EnvironmentThreadShell, "runtime">,
+) => state === "done" || (state === "waiting" && thread.runtime?.status === "idle");
 
 /** A turn that ended on questions needs the user, even though the agent finished its run. */
 export function withClosingQuestions(
@@ -178,12 +189,17 @@ export function withClosingQuestions(
   thread: Pick<EnvironmentThreadShell, "runtime">,
   questions: ReadonlyArray<string>,
 ): SessionStatus {
-  const ended =
-    status.state === "done" || (status.state === "waiting" && thread.runtime?.status === "idle");
-  return ended && questions.length > 0
+  return turnEnded(status, thread) && questions.length > 0
     ? { ...status, state: "needs-you", answerable: true }
     : status;
 }
+
+/** A question in the agent's last reply asks for input, like one on a question card. */
+export const resolveAskingRowStatus = (
+  status: ThreadListStatus,
+  asksInReply: boolean,
+): ThreadListStatus =>
+  asksInReply && (status === "ready" || status === "waiting") ? "input" : status;
 
 /** The one line that says what the session is about right now. */
 export function sessionHeadline(input: {
