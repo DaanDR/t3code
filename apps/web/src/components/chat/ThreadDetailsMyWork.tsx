@@ -22,7 +22,7 @@ import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn, newMessageId, newThreadId } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { useProjects } from "../../state/entities";
+import { useProjects, useQuietThreadShell } from "../../state/entities";
 import { readEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
 import { pullRequestEnvironment } from "../../state/pullRequests";
@@ -43,9 +43,7 @@ import {
   formatAge,
   formatSprintEnd,
   isSprintStale,
-  MY_WORK_CONFIG_PATH,
   MY_WORK_QUEUE_LIMIT,
-  parseMyWorkConfig,
   parseSprintFile,
   partitionReviewedRows,
   promptTitle,
@@ -59,6 +57,8 @@ import {
 } from "./myWork.logic";
 import { useMyWorkStore } from "./myWorkStore";
 import { MyWorkFold, MyWorkRowList, type CardContext } from "./ThreadDetailsMyWorkRows";
+import { pullRequestId } from "./threadWork.logic";
+import { useMyWorkConfig } from "./useMyWorkConfig";
 import {
   useOpenThreads,
   usePullRequestThreads,
@@ -94,14 +94,7 @@ function toMyWorkPullRequest(entry: PullRequestListEntry): MyWorkPullRequest {
 /** Hidden entirely until the local config file exists. */
 export function ThreadDetailsMyWork(props: { threadRef: ScopedThreadRef }) {
   const environmentId = usePrimaryEnvironmentId() ?? props.threadRef.environmentId;
-  const configQuery = useEnvironmentQuery(
-    projectEnvironment.readFile({
-      environmentId,
-      input: { cwd: "/", relativePath: MY_WORK_CONFIG_PATH, allowMissing: true },
-    }),
-  );
-  const file = configQuery.data;
-  const config = file && file.exists !== false ? parseMyWorkConfig(file.contents) : null;
+  const config = useMyWorkConfig(environmentId);
   if (config === null) return null;
   return <MyWorkCard config={config} environmentId={environmentId} threadRef={props.threadRef} />;
 }
@@ -357,6 +350,7 @@ function MyWorkCard(props: {
   });
   const authoredRows = [...sections.needsYou, ...sections.waiting];
   const pullRequestThreads = usePullRequestThreads(environmentId, authoredRows);
+  const session = useQuietThreadShell(props.threadRef);
   const reviewMoves = new Map(
     sections.toReview.flatMap((row) => {
       if (row.kind !== "review") return [];
@@ -390,6 +384,7 @@ function MyWorkCard(props: {
     startedReviews,
     reviewMoves,
     pullRequestThreads,
+    sessionPullRequestIds: new Set((session?.pullRequests ?? []).map(pullRequestId)),
   };
   const refreshAll = () => {
     sprintQuery.refresh();

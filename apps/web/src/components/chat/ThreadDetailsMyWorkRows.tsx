@@ -31,6 +31,7 @@ import {
   type ViewerReview,
 } from "./myWork.logic";
 import { useMyWorkStore } from "./myWorkStore";
+import { pullRequestId } from "./threadWork.logic";
 import type { PullRequestThread, StartedReview } from "./useMyWorkSignals";
 
 export interface CardContext {
@@ -52,6 +53,8 @@ export interface CardContext {
   readonly startedReviews: ReadonlyMap<string, ReadonlyArray<StartedReview>>;
   readonly reviewMoves: ReadonlyMap<string, ReviewMove>;
   readonly pullRequestThreads: ReadonlyMap<string, PullRequestThread>;
+  /** The open thread's own pull requests, as `pullRequestId`. */
+  readonly sessionPullRequestIds: ReadonlySet<string>;
 }
 
 export function MyWorkRowList(props: {
@@ -75,6 +78,23 @@ export function MyWorkRowList(props: {
   );
 }
 
+export function FoldButton(props: { label: string; open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-expanded={props.open}
+      onClick={props.onToggle}
+      className="flex items-center gap-1 self-start rounded-md px-1.5 py-1 text-2xs text-muted-foreground hover:text-foreground"
+    >
+      <ChevronRightIcon
+        className={cn("size-3 transition-transform", props.open && "rotate-90")}
+        aria-hidden
+      />
+      {props.label}
+    </button>
+  );
+}
+
 export function MyWorkFold(props: {
   label: string;
   rows: ReadonlyArray<MyWorkRow>;
@@ -84,18 +104,7 @@ export function MyWorkFold(props: {
   if (props.rows.length === 0) return null;
   return (
     <section className="flex flex-col">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex items-center gap-1 self-start rounded-md px-1.5 py-1 text-2xs text-muted-foreground hover:text-foreground"
-      >
-        <ChevronRightIcon
-          className={cn("size-3 transition-transform", open && "rotate-90")}
-          aria-hidden
-        />
-        {props.label}
-      </button>
+      <FoldButton label={props.label} open={open} onToggle={() => setOpen(!open)} />
       {open ? <MyWorkRowList rows={props.rows} context={props.context} /> : null}
     </section>
   );
@@ -212,7 +221,7 @@ function RowFrame(props: {
   );
 }
 
-function ActionButton(props: {
+export function ActionButton(props: {
   primary?: boolean;
   onClick: (event: MouseEvent<HTMLElement>) => void;
   disabled?: boolean;
@@ -409,8 +418,10 @@ function PullRequestRow({ row, context, primary }: RowProps<"pull-request">) {
           ) : null}
           <Dot />
           <span>#{pr.number}</span>
-          {/* The wider button leaves no room for the age next to the whole status. */}
-          {opensPr && !opensThread ? null : (
+          {/* The label, like the wider button, leaves no room for the age next to the status. */}
+          {context.sessionPullRequestIds.has(pullRequestId(pr)) ? (
+            <span className="min-w-0 truncate rounded bg-muted px-1 text-foreground/80">{gt`this session`}</span>
+          ) : opensPr && !opensThread ? null : (
             <>
               <Dot />
               <span>{formatAge(pr.updatedAt, context.nowMs)}</span>

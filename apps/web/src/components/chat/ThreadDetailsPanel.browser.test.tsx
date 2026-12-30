@@ -322,6 +322,13 @@ function setup(input: {
   };
 }
 
+/** Turns on rows that are hidden by default. */
+function showItems(threadDetailsItems: Record<string, boolean>) {
+  const previous = getClientSettings();
+  __setClientSettingsForTests({ ...previous, threadDetailsItems });
+  return { [Symbol.dispose]: () => __setClientSettingsForTests(previous) };
+}
+
 const machines = (["This Mac", "Server"] as const).map((label, index) => ({
   environmentId: EnvironmentId.make(index === 0 ? "environment" : "other"),
   projectId: ProjectId.make("project"),
@@ -418,10 +425,7 @@ function Panel({
 }
 
 it("updates the draft base branch instead of checking out a previous worktree when forceNewWorktree is set", async () => {
-  const previous = getClientSettings();
-  using cleanup = new DisposableStack();
-  cleanup.defer(() => __setClientSettingsForTests(previous));
-  __setClientSettingsForTests({ ...previous, threadDetailsItems: { branch: true } });
+  using _items = showItems({ branch: true });
   const worktreePath = "/work/repo/.t3/worktrees/prev";
   const draftId = DraftId.make("multi-model-draft");
   using fixture = setup({
@@ -505,6 +509,7 @@ it("opens uncommitted changes from a pinned checkout under a plain folder", asyn
 });
 
 it("names the Changes row's line counts in words for screen readers", async () => {
+  using _items = showItems({ changes: true });
   using fixture = setup({
     workspaceRoot: "/work/repo",
     folder: "/work/repo",
@@ -574,6 +579,7 @@ it("keeps the message and left-out files of a commit that fails after you left t
 });
 
 it("lists a linked issue when the project root is not a repository", async () => {
+  using _items = showItems({ branch: true });
   using fixture = setup({
     workspaceRoot: "/work/plain",
     folder: "/work/plain",

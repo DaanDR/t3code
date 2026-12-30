@@ -4,7 +4,8 @@ import { msg } from "gt-react";
 
 // Ids are stored in client settings, so never rename one.
 export const THREAD_DETAILS_ITEMS = [
-  { id: "threadWork", label: msg("This thread's work"), defaultVisible: true },
+  { id: "threadWork", label: msg("This session"), defaultVisible: true },
+  { id: "agentUsage", label: msg("Agent usage"), defaultVisible: true },
   { id: "environment", label: msg("Environment"), defaultVisible: false },
   { id: "workspace", label: msg("Local checkout or worktree"), defaultVisible: false },
   { id: "openIn", label: msg("Open in editor"), defaultVisible: false },
@@ -95,7 +96,8 @@ export function isDefaultThreadDetailsVisibility(visibility: ThreadDetailsVisibi
 // The card's movable blocks. A block in a group shares one section with group neighbors next to it.
 // Ids are stored in client settings, so never rename one.
 export const THREAD_DETAILS_BLOCKS = [
-  { id: "threadWork", group: "thread", label: msg("This thread's work") },
+  { id: "threadWork", group: null, label: msg("This session") },
+  { id: "agentUsage", group: null, label: msg("Agent usage") },
   { id: "environment", group: "workspace", label: msg("Environment") },
   { id: "workspace", group: "workspace", label: msg("Local checkout or worktree") },
   { id: "openIn", group: "workspace", label: msg("Open in editor") },

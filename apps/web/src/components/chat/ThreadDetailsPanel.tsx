@@ -27,6 +27,7 @@ import {
   type ThreadDetailsUsageInput,
 } from "./ThreadDetailsUsage";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
+import { ThreadDetailsAgentUsage } from "./ThreadDetailsAgentUsage";
 import { ThreadDetailsMyWork } from "./ThreadDetailsMyWork";
 import { ThreadDetailsThreadWork } from "./ThreadDetailsThreadWork";
 import type { TaskListPlan } from "../../session-logic";
@@ -236,16 +237,14 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           threadWork: visible.threadWork ? (
             <ThreadDetailsThreadWork
               threadRef={activeThreadRef}
-              project={project}
-              composerTarget={props.composerDraftTarget}
               taskList={props.taskList}
               gitCwd={offersGit && folderIsRepo ? props.gitCwd : null}
-              name={props.activeProjectName ?? ""}
-              workspaceMutationId={props.workspaceMutationId}
-              {...(props.draftId ? { draftId: props.draftId } : {})}
-              {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
+              contextPercentage={props.usage.contextWindow?.usedPercentage ?? null}
+              onAnswer={props.onComposerFocusRequest}
+              onOpenChanges={props.onOpenChanges}
             />
           ) : null,
+          agentUsage: visible.agentUsage ? <ThreadDetailsAgentUsage /> : null,
           myWork:
             density === "full" && visible.myWork ? (
               <ThreadDetailsMyWork threadRef={activeThreadRef} />

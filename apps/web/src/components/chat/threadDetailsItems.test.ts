@@ -60,6 +60,7 @@ describe("thread details items", () => {
       }),
     ).toEqual([
       "threadWork",
+      "agentUsage",
       "relationships",
       "tasks",
       "usage",
@@ -89,8 +90,9 @@ describe("thread details items", () => {
         "tasks",
       ),
     ).toEqual([]);
-    expect(moveThreadDetailsBlock(order, "environment", "workspace").slice(0, 3)).toEqual([
+    expect(moveThreadDetailsBlock(order, "environment", "workspace").slice(0, 4)).toEqual([
       "threadWork",
+      "agentUsage",
       "workspace",
       "environment",
     ]);

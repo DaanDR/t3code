@@ -78,7 +78,6 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { textDirection } from "~/textDirection";
-import { pullRequestReviewDecision } from "./threadWork.logic";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
@@ -102,11 +101,8 @@ export function ThreadDetailsPrRow({
   onActed,
   onStopWatching,
   composerTarget,
-  reviewGated = false,
 }: {
   environmentId: EnvironmentId;
-  /** Names the review and offers Merge only once a required one approved. */
-  reviewGated?: boolean | undefined;
   pr: ThreadPr;
   number: number;
   reference?: Pick<PullRequestRef, "host" | "repository" | "number"> | null;
@@ -199,14 +195,10 @@ export function ThreadDetailsPrRow({
     (project?.id as ProjectId | undefined) ?? null,
   );
 
-  const review = reviewGated ? pullRequestReviewDecision(detail) : null;
-  const nextAction = resolveThreadPanelPullRequestAction(detail);
   const rowAction =
     pendingAction === "ready" || pendingAction === "merge"
       ? pendingAction
-      : nextAction === "merge" && review !== null && review !== "approved"
-        ? null
-        : nextAction;
+      : resolveThreadPanelPullRequestAction(detail);
   const mergeBlockedReason =
     rowAction === "merge" && detail?.unresolvedThreadsBlockMerge
       ? gt`Resolve all threads before merging`
@@ -567,15 +559,6 @@ export function ThreadDetailsPrRow({
       </SharedTooltipTrigger>
     ) : null;
 
-  // A review is not what a broken pull request waits for.
-  const reviewNote =
-    review === "approved" ? (
-      <T>Approved</T>
-    ) : review === "changes-requested" ? (
-      <T>Changes requested</T>
-    ) : review === "review-required" && !conflicting && checksState !== "failing" ? (
-      <T>Waiting for review</T>
-    ) : null;
   // The title row wraps to two lines; a conventional-commit prefix eats most of one line.
   const openRow = (text: string, part: "row" | "primary", wrap = false) => (
     <SharedTooltipTrigger
@@ -613,8 +596,7 @@ export function ThreadDetailsPrRow({
 
   return (
     <>
-      {detail !== null &&
-      (showChecks || trailingAction !== null || watching || reviewNote !== null) ? (
+      {detail !== null && (showChecks || trailingAction !== null || watching) ? (
         <div className="pb-1.5">
           {openRow(detail.title, "row", true)}
           <div className="flex h-5 min-w-0 items-center gap-0.5 ps-9 pe-2.5 text-xs text-muted-foreground pointer-coarse:h-8">
@@ -633,9 +615,6 @@ export function ThreadDetailsPrRow({
                   />
                 }
               />
-            ) : null}
-            {reviewNote !== null ? (
-              <span className="ms-1 min-w-0 truncate">{reviewNote}</span>
             ) : null}
             {watchControl("icon")}
             <span className="flex-1" />

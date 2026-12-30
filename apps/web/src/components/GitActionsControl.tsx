@@ -163,7 +163,6 @@ interface GitActionsViewProps {
   compact?: boolean;
   showActions?: boolean;
   showChanges?: boolean;
-  hideEmptyChanges?: boolean;
   onOpenChanges?: (repositoryPath: string | null, scope: "branch" | "unstaged") => void;
   workspaceMutationId?: string | null;
 }
@@ -1038,7 +1037,6 @@ function CheckoutGitActionsControl({
   compact = false,
   showActions = true,
   showChanges = true,
-  hideEmptyChanges = false,
   onOpenChanges,
   workspaceMutationId = null,
 }: GitActionsControlProps) {
@@ -1868,10 +1866,7 @@ function CheckoutGitActionsControl({
         </div>
       )}
 
-      {showChanges &&
-      isRepo &&
-      !quietEmptyDraft &&
-      !(hideEmptyChanges && !changesTotals.insertions && !changesTotals.deletions) ? (
+      {showChanges && isRepo && !quietEmptyDraft ? (
         <Tooltip>
           <TooltipTrigger
             render={

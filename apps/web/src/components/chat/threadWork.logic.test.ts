@@ -1,11 +1,16 @@
+import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-runtime/state/models";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   currentTask,
-  pullRequestNeedsYou,
-  pullRequestReviewDecision,
-  showsThreadChanges,
+  messagePreview,
+  selectSessionMessage,
+  sessionHeadline,
+  sessionPullRequests,
+  sessionPullRequestState,
+  sessionStatus,
+  shortMachineName,
 } from "./threadWork.logic";
 
 const link = (snapshot: object | null) =>
@@ -13,35 +18,16 @@ const link = (snapshot: object | null) =>
     snapshot: snapshot && { state: "open", isDraft: false, ...snapshot },
   }) as unknown as ThreadPullRequestLink;
 
+const thread = (fields: object) =>
+  ({
+    runtime: null,
+    latestRun: null,
+    pendingBackgroundTasks: [],
+    source: {},
+    ...fields,
+  }) as unknown as EnvironmentThreadShell;
+
 describe("thread work", () => {
-  it.each([
-    [{ mergeability: "conflicting" }, true],
-    [{ checksState: "failing" }, true],
-    [{ reviewDecision: "changes-requested" }, true],
-    [{ checksState: "passing", reviewDecision: "approved" }, false],
-    [{ checksState: "failing", isDraft: true }, false],
-    [{ checksState: "failing", state: "merged" }, false],
-    [null, false],
-  ])("raises a stacked pull request only when it needs the user: %o", (snapshot, expected) => {
-    expect(pullRequestNeedsYou(link(snapshot))).toBe(expected);
-  });
-
-  it("reads a review only from an open pull request that is ready for one", () => {
-    const open = { state: "open", isDraft: false, reviewDecision: "review-required" } as const;
-    expect(pullRequestReviewDecision(open)).toBe("review-required");
-    expect(pullRequestReviewDecision({ ...open, reviewDecision: null })).toBeNull();
-    expect(pullRequestReviewDecision({ ...open, isDraft: true })).toBeNull();
-    expect(pullRequestReviewDecision({ ...open, state: "merged" })).toBeNull();
-  });
-
-  it("shows changes only while no pull request is open", () => {
-    expect(showsThreadChanges([], null)).toBe(true);
-    expect(showsThreadChanges([link({ state: "merged" })], null)).toBe(true);
-    expect(showsThreadChanges([link({ state: "merged" }), link({})], null)).toBe(false);
-    expect(showsThreadChanges([link(null)], null)).toBe(false);
-    expect(showsThreadChanges([], { state: "open" })).toBe(false);
-  });
-
   it("names the running task, else the next one, until every step is completed", () => {
     const plan = (...statuses: string[]) =>
       ({ steps: statuses.map((status, index) => ({ status, text: `step ${index}` })) }) as never;
@@ -49,8 +35,89 @@ describe("thread work", () => {
       text: "step 2",
       done: 1,
       total: 3,
+      next: ["step 1"],
     });
     expect(currentTask(plan("completed", "pending"))?.text).toBe("step 1");
     expect(currentTask(plan("completed", "completed"))).toBeNull();
+  });
+
+  it("keeps the result of a finished run and has no state before the first one", () => {
+    const completedAt = "2026-12-30T10:00:00.000Z";
+    const run = (status: string) => thread({ latestRun: { status, completedAt } });
+    expect(sessionStatus(thread({}))).toBeNull();
+    expect(sessionStatus(run("completed"))).toMatchObject({ state: "done", since: completedAt });
+    expect(sessionStatus(run("interrupted"))).toMatchObject({ state: "stopped" });
+  });
+
+  it("previews a message as its first line of prose", () => {
+    expect(messagePreview("## Result\n\n**Done**: see [the card](/a/b.ts) in `main`.\nMore")).toBe(
+      "Done: see the card in main.",
+    );
+    expect(messagePreview("```ts\nconst a = 1;\n```\n- It works")).toBe("It works");
+    expect(messagePreview("## Only a heading")).toBe("Only a heading");
+    expect(messagePreview("---\n")).toBeNull();
+  });
+
+  it("skips streaming and app-written messages", () => {
+    const message = (fields: object) => ({ role: "assistant", streaming: false, ...fields });
+    const structure = {
+      messages: [
+        message({ role: "user", text: "Fix it" }),
+        message({ text: "Fixed." }),
+        message({ role: "user", text: "Task ended", notification: {} }),
+        message({ text: "Now I", streaming: true }),
+      ],
+    } as unknown as ThreadStructure;
+    expect(selectSessionMessage(structure)).toBe("Fixed.");
+    expect(selectSessionMessage(null)).toBeNull();
+  });
+
+  it("puts what blocks the session before what it said last", () => {
+    const input = {
+      question: "Which port?",
+      error: "Exit 1",
+      background: "Waiting for CI",
+      step: "Run tests",
+      message: "Hello",
+    };
+    const headline = (state: Parameters<typeof sessionHeadline>[0]["state"]) =>
+      sessionHeadline({ ...input, state });
+    expect(headline("needs-you")).toBe("Which port?");
+    expect(headline("failed")).toBe("Exit 1");
+    expect(headline("waiting")).toBe("Waiting for CI");
+    expect(headline("working")).toBe("Run tests");
+    expect(headline("done")).toBe("Hello");
+  });
+
+  it.each([
+    [{ mergeability: "conflicting", checksState: "failing" }, "conflicts"],
+    [{ checksState: "failing", reviewDecision: "approved" }, "checks-failing"],
+    [{ checksState: "pending", reviewDecision: "approved" }, "checks-running"],
+    [{ checksState: "passing", reviewDecision: "approved" }, "approved"],
+    [{ checksState: "failing", isDraft: true }, "draft"],
+    [{ checksState: "failing", state: "merged" }, "merged"],
+    [null, null],
+  ])("reads the state of a pull request: %o", (snapshot, expected) => {
+    expect(sessionPullRequestState(link(snapshot))).toBe(expected);
+  });
+
+  it("shows open pull requests with problems first and folds the rest", () => {
+    const states = (rows: ReadonlyArray<{ state: string | null }>) =>
+      rows.map(({ state }) => state);
+    const mixed = sessionPullRequests([
+      link({ state: "merged" }),
+      link({ reviewDecision: "review-required" }),
+      link({ checksState: "failing" }),
+    ]);
+    expect(states(mixed.shown)).toEqual(["checks-failing", "in-review"]);
+    expect(states(mixed.folded)).toEqual(["merged"]);
+    const merged = sessionPullRequests([link({ state: "merged" }), link({ state: "merged" })]);
+    expect(merged.shown).toHaveLength(1);
+  });
+
+  it("drops the owner from a machine name", () => {
+    expect(shortMachineName("MacBook Pro van Sam")).toBe("MacBook Pro");
+    expect(shortMachineName("Sam’s MacBook Pro")).toBe("MacBook Pro");
+    expect(shortMachineName("Workstation")).toBe("Workstation");
   });
 });
