@@ -12,12 +12,14 @@ import {
   type SidebarSection,
 } from "../Sidebar.logic";
 import {
+  hiddenSideThreadKeys,
   newThreadProjectOn,
   parsePrivateProjects,
   PRIVATE_END_ID,
   privateProjectKeysOf,
   type SidebarThreadSides,
   splitPrivateThreads,
+  toggleSide,
   withThreadSide,
 } from "./sidebarSides.logic";
 
@@ -148,6 +150,33 @@ describe("splitPrivateThreads", () => {
     sides = home(withThreadSide(sides, office, "work"));
     sides = home(withThreadSide(sides, personal, "private"));
     expect(sides.threadSides).toEqual({});
+  });
+});
+
+describe("collapsed sides", () => {
+  const threads = {
+    work: [shell("w1", "office"), shell("w2", "office", "team")],
+    private: [shell("h1", "home")],
+  };
+
+  it("hides the rows of a collapsed side and leaves the other side alone", () => {
+    expect([...hiddenSideThreadKeys(threads, [], null)]).toEqual([]);
+    expect([...hiddenSideThreadKeys(threads, ["private"], null)]).toEqual(["env:h1"]);
+    expect([...hiddenSideThreadKeys(threads, ["work", "private"], null)]).toEqual([
+      "env:w1",
+      "env:w2",
+      "env:h1",
+    ]);
+  });
+
+  it("keeps the open thread's row", () => {
+    expect([...hiddenSideThreadKeys(threads, ["work"], "env:w2")]).toEqual(["env:w1"]);
+  });
+
+  it("toggles each side on its own", () => {
+    expect(toggleSide([], "work")).toEqual(["work"]);
+    expect(toggleSide(["work"], "private")).toEqual(["work", "private"]);
+    expect(toggleSide(["work", "private"], "work")).toEqual(["private"]);
   });
 });
 

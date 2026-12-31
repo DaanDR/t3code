@@ -326,6 +326,7 @@ import {
   useSidebarSides,
 } from "./sidebar/SidebarSides";
 import {
+  hiddenSideThreadKeys,
   newThreadProjectOn,
   PRIVATE_END_ID,
   type SidebarSide,
@@ -647,7 +648,9 @@ function useSidebarThreads(input: {
     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
   // Folders already separate the projects.
-  const { sides, setThreadSide } = useSidebarSides(folderGroups === null);
+  const { sides, setThreadSide, collapsedSides, toggleSideCollapsed } = useSidebarSides(
+    folderGroups === null,
+  );
   const partition = splitPrivateThreads(mixedPartition, sides);
   const { privatePinnedThreads, privateActiveThreads } = partition;
 
@@ -724,6 +727,14 @@ function useSidebarThreads(input: {
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
   ];
+  const hiddenSideKeys = hiddenSideThreadKeys(
+    {
+      work: [...pinnedThreads, ...activeThreads],
+      private: [...privatePinnedThreads, ...privateActiveThreads],
+    },
+    collapsedSides,
+    routeRowThreadKey,
+  );
   const sectionByThreadKey = new Map<string, SidebarSection>();
   for (const [list, section] of [
     [pinnedThreads, "pinned"],
@@ -741,6 +752,10 @@ function useSidebarThreads(input: {
     workingShelfEnabled,
     sides,
     setThreadSide,
+    workCollapsed: collapsedSides.includes("work"),
+    privateCollapsed: collapsedSides.includes("private"),
+    toggleSideCollapsed,
+    hiddenSideKeys,
     privateKeys: new Set([...privatePinnedThreads, ...privateActiveThreads].map(threadShellKey)),
     threads,
     mixedActiveThreads: mixedPartition.activeThreads,
@@ -786,7 +801,7 @@ function useSidebarThreads(input: {
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
-    orderedThreadKeys: orderedThreads.map(threadShellKey),
+    orderedThreadKeys: orderedThreads.map(threadShellKey).filter((key) => !hiddenSideKeys.has(key)),
     threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
     settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
     snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
@@ -1537,6 +1552,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     mixedActiveThreads,
     sides,
     setThreadSide,
+    workCollapsed,
+    privateCollapsed,
+    toggleSideCollapsed,
+    hiddenSideKeys,
     privateKeys,
     workingThreads,
     snoozedThreads,
@@ -1597,10 +1616,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
     useSidebarOutlines({
       sections: [
-        ["pinned", pinnedThreads],
-        ["active", projectFolders === null ? activeThreads : []],
-        ["pinned", privatePinnedThreads],
-        ["active", privateActiveThreads],
+        // Like a closed shelf, a collapsed side shows the open thread without its group.
+        ["pinned", workCollapsed ? [] : pinnedThreads],
+        ["active", projectFolders === null && !workCollapsed ? activeThreads : []],
+        ["pinned", privateCollapsed ? [] : privatePinnedThreads],
+        ["active", privateCollapsed ? [] : privateActiveThreads],
         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
         ["settled", settledShelfExpanded ? renderedSettledThreads : []],
@@ -2652,6 +2672,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ): SidebarListItem[] =>
       list.flatMap((thread): SidebarListItem[] => {
         const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+        if (hiddenSideKeys.has(key)) return [];
         const outline = outlines.get(key);
         if (!outline) return [{ kind: "thread", key, section }];
         const group = outline.group.id;
@@ -2779,6 +2800,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workingShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
+    workCollapsed,
+    privateCollapsed,
     showEmptyState,
   ].join(":");
   const previousShelfLayoutKeyRef = useRef(shelfLayoutKey);
@@ -2834,6 +2857,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const planDrop = (activeKey: string, overId: string, items = sidebarListItems) => {
     const target = resolveSidebarDropTarget(items, activeKey, overId);
     if (target === null) return null;
+    // A collapsed Work leaves its rows out of the list, so a place among them is unknown.
+    if (workCollapsed && target.section !== "settled") return null;
     const outline = groupOutlines.get(activeKey);
     const listed = outline?.section ?? sectionByThreadKey.get(activeKey);
     // Between folders, only a drag within Pinned changes the list.
@@ -4316,6 +4341,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           sortableDisabled={
                             renamingThreadKey === threadKey ||
                             !draggableThreadKeys.has(threadKey) ||
+                            // The open thread's row on a collapsed side has no neighbours to move past.
+                            ((section === "pinned" || section === "active") &&
+                              (privateKeys.has(threadKey) ? privateCollapsed : workCollapsed)) ||
                             optimisticDrop !== null
                           }
                           thread={thread}
@@ -4585,6 +4613,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           items.push(
                             <SidebarPrivateHeading
                               key="private-band"
+                              threads={[...privatePinnedThreads, ...privateActiveThreads]}
+                              collapsed={privateCollapsed}
+                              onToggle={() => toggleSideCollapsed("private")}
                               isDropTarget={!isContextDrag && dragState?.targetPrivate === true}
                               onNewThread={newThreadOn("private")}
                             />,
@@ -4598,6 +4629,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             items.push(
                               <SidebarWorkHeading
                                 key="work-heading"
+                                threads={[...pinnedThreads, ...activeThreads]}
+                                collapsed={workCollapsed}
+                                onToggle={() => toggleSideCollapsed("work")}
                                 onNewThread={newThreadOn("work")}
                               />,
                             );

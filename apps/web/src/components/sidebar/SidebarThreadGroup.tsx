@@ -20,7 +20,7 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import * as Schema from "effect/Schema";
-import { useLayoutEffect, useState } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { observeResize } from "~/lib/observeResize";
@@ -130,6 +130,35 @@ function resolveHeadingStatus(
     }
   }
   return best;
+}
+
+/** The most urgent status of the threads a collapsed heading hides, or `children` without one. */
+export function HiddenThreadsStatus(props: {
+  threads: readonly Thread[];
+  /** Threads set aside in Snoozed or Settled no longer wait for an answer. */
+  setAside: boolean;
+  children: ReactNode;
+}) {
+  const gt = useGT();
+  const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const askingThreadKeys = useAskingThreadKeys(props.setAside ? [] : props.threads);
+  const headingStatus = resolveHeadingStatus(
+    props.threads,
+    localLastVisitedAtById,
+    askingThreadKeys,
+  );
+  const status =
+    headingStatus && resolveThreadStatusPresentation(gt, { ...headingStatus, woke: false });
+  if (!status) return props.children;
+  return (
+    <>
+      <TopStatusIcon
+        icon={status.icon}
+        className={status.icon === "waiting" ? "text-info-foreground" : status.className}
+      />
+      <span className="sr-only">{status.label}</span>
+    </>
+  );
 }
 
 /** The group of a heading's row id. Undefined for a thread row. */
@@ -317,16 +346,12 @@ export function SidebarThreadGroup(props: {
     if (!snoozed) setPresets(resolveSnoozePresets(now, props.timestampFormat, environmentId, m));
   };
   const sharedWake = props.outline.sharedWakeAt;
-  const localLastVisitedAtById = useUiStateStore((state) =>
-    collapsed ? state.threadLastVisitedAtById : null,
+  const count = (
+    <>
+      {members.length}
+      {props.outline.partial ? "+" : null}
+    </>
   );
-  const askingThreadKeys = useAskingThreadKeys(collapsed && !settled && !snoozed ? members : []);
-  const headingStatus = localLastVisitedAtById
-    ? resolveHeadingStatus(members, localLastVisitedAtById, askingThreadKeys)
-    : null;
-  const status = headingStatus
-    ? resolveThreadStatusPresentation(gt, { ...headingStatus, woke: false })
-    : null;
   const pullRequestCount = threadGroupPullRequestCount(members);
   const pullRequestLabel = `${pullRequestCount}${props.outline.partial ? "+" : ""}`;
   const { listeners, node, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -440,19 +465,12 @@ export function SidebarThreadGroup(props: {
             menuOpen && "not-any-pointer-coarse:opacity-0",
           )}
         >
-          {status ? (
-            <>
-              <TopStatusIcon
-                icon={status.icon}
-                className={status.icon === "waiting" ? "text-info-foreground" : status.className}
-              />
-              <span className="sr-only">{status.label}</span>
-            </>
+          {collapsed ? (
+            <HiddenThreadsStatus threads={members} setAside={settled || snoozed}>
+              {count}
+            </HiddenThreadsStatus>
           ) : (
-            <>
-              {members.length}
-              {props.outline.partial ? "+" : null}
-            </>
+            count
           )}
         </span>
       </button>

@@ -111,6 +111,28 @@ export function newThreadProjectOn<T extends SideProject>(
   return latest?.project ?? candidates.values().next().value ?? null;
 }
 
+export const CollapsedSides = Schema.Array(Schema.Literals(["work", "private"]));
+
+export const toggleSide = (
+  collapsed: readonly SidebarSide[],
+  side: SidebarSide,
+): readonly SidebarSide[] =>
+  collapsed.includes(side) ? collapsed.filter((other) => other !== side) : [...collapsed, side];
+
+/** The rows a collapsed side leaves out: all but the open thread's, so it shows where you are. */
+export function hiddenSideThreadKeys(
+  threads: Readonly<Record<SidebarSide, readonly SidedThread[]>>,
+  collapsed: readonly SidebarSide[],
+  openThreadKey: string | null,
+): ReadonlySet<string> {
+  return new Set(
+    collapsed
+      .flatMap((side) => threads[side])
+      .map(threadKeyOf)
+      .filter((key) => key !== openThreadKey),
+  );
+}
+
 interface SidebarLists {
   readonly pinnedThreads: readonly EnvironmentThreadShell[];
   readonly activeThreads: readonly EnvironmentThreadShell[];
