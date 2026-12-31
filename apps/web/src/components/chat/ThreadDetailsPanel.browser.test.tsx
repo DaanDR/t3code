@@ -479,6 +479,7 @@ it("updates the draft base branch instead of checking out a previous worktree wh
 });
 
 it("opens uncommitted changes from a pinned checkout under a plain folder", async () => {
+  using _items = showItems({ changes: true });
   using fixture = setup({
     workspaceRoot: "/work",
     folder: "/work",

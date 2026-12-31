@@ -241,7 +241,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               gitCwd={offersGit && folderIsRepo ? props.gitCwd : null}
               contextPercentage={props.usage.contextWindow?.usedPercentage ?? null}
               onAnswer={props.onComposerFocusRequest}
-              onOpenChanges={props.onOpenChanges}
+              onOpenChanges={
+                props.onOpenChanges ? () => props.onOpenChanges?.(null, "branch") : undefined
+              }
             />
           ) : null,
           agentUsage: visible.agentUsage ? <ThreadDetailsAgentUsage /> : null,
